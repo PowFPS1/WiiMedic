@@ -12,69 +12,37 @@
 </div>
 
 # WiiMedic
-### Wii System Diagnostic & Health Monitor — v1.3.2
 
----
+WiiMedic is a homebrew app that checks your Wii's system info, NAND, IOS versions, storage, controllers and network. It can save the results to a text file so you can share them when asking for help.
 
-I built this because I got tired of not knowing what was going on with my Wii. You get some weird behavior, you go to a forum, and everyone asks the same questions, what firmware are you on, do you have BootMii, what does your NAND look like, and you just don't know because nothing told you. I wanted something that would just lay it all out at once so you could either fix it yourself or at least walk into a conversation with actual useful information instead of just "my Wii is broken." 
+If you find it useful, a star on the repo helps a lot.
 
-If you find the project useful, a star on the repo would mean a lot!
+<img width="1919" height="1053" alt="WiiMedic main menu" src="https://github.com/user-attachments/assets/20356601-f0fa-4961-94dd-ac9b3471e12c" />
 
----
+*Main menu running in Dolphin*
 
-<img width="1919" height="1053" alt="image" src="https://github.com/user-attachments/assets/20356601-f0fa-4961-94dd-ac9b3471e12c" />
-*Main menu running on Dolphin Emulator*
+## Features
 
----
-
-## What's new in v1.3.2
-
-Four bugs fixed, all in areas that are hard to test without specific hardware or IOS versions.
-
-**AP scan was reading access points at the wrong offsets.** The scan buffer parser had two code paths for different IOS buffer formats. One of them was using `bss->length` as a byte stride, but that field is in 2 byte units so it was going through the buffer at half speed, reading every AP descriptor from the wrong position and producing mixed SSIDs and BSSIDs. Fixed to use the same length calculation both paths now share.
-
-**WiFi thread failure caused an infinite hang.** If the thread that runs `net_init` failed to start, the main thread would spin waiting for a done flag that would never get set. Now checks the return value and bails out with an error message instead.
-
-**NAND health score was wrong when space data was unavailable.** If `ISFS_GetUsage` failed, usage counts were zeroed out and the health score was calculated against those zeros — giving you a perfect 100/100 GOOD result on a NAND we actually had no data for. Now skips the score entirely and shows N/A in both the UI and the saved report.
-
-**Scroll buffer truncation was silent.** When output exceeded 256 lines it just stopped recording with no indication anything was cut off. Now replaces the last line with a visible warning so you know you're not seeing everything.
-
----
+- **System Info:** firmware version, hardware revision, BootMii and Priiloader detection, and a brick protection rating
+- **NAND Check:** looks for leftover files, low space and interrupted title installs, then gives a health score out of 100
+- **IOS Scan:** lists every installed IOS, including cIOS and stubs
+- **Storage Speed Test:** benchmarks your SD card or USB drive
+- **Controller Diagnostics:** live input for GameCube controllers and Wii Remotes, plus battery level, stick drift and IR
+- **Network Test:** nearby access points, MAC address, WiFi firmware version and channels
+- **Report Generator:** saves everything to `WiiMedic_Report.txt` on your SD card, or USB if there's no SD card
 
 ## Requirements
 
-- Homebrew Channel installed
-- SD card or USB drive formatted as FAT32
-- Recommended: IOS58 (best NAND/ES access), but most IOS versions work fine
+- Homebrew Channel
+- SD card or USB drive formatted as FAT32 (not exFAT)
+- IOS58 is recommended for the best NAND/ES access, but most IOS versions work
 
----
-
-## What it does
-
-**System Info** — Shows you your firmware version, hardware revision, whether you have BootMii or Priiloader set up, and gives you an overall brick protection rating so you know how safe your console actually is if something goes wrong.
-
-**NAND Check** — Scans your NAND filesystem for leftover junk, space issues, and interrupted title installs that can cause problems down the line. gives you a health score out of 100 which I think is a nice touch honestly.
-
-**IOS Scan** — Shows every IOS installed on your system including cIOS and stub configurations, this is really useful if you're having compatibility issues with specific games or homebrew and you don't know why, I ran into this a lot.
-
-**Storage Speed Test** — Benchmarks your SD card or USB drive and tells you whether it's actually fast enough for the homebrew you're trying to run, some stuff is really picky about that and I didn't know that for a long time.
-
-**Controller Diagnostics** — Live input monitor for GameCube controllers and Wii Remotes, checks battery level, stick drift, and whether the IR sensor is working. good for figuring out if a controller is actually broken or just needs to be recalibrated.
-
-**Network Test** — Scans for nearby access points and pulls your WiFi module info like your MAC address, firmware version, channel info. the network stuff runs on a separate thread now so it won't freeze up and make you think the app crashed, that used to be a problem and it bothered me a lot.
-
-**Report Generator** — Saves everything to `WiiMedic_Report.txt` on your SD card so you can share it wherever you're asking for help. I tried to make it readable for people who aren't super into Wii stuff but detailed enough that people who are can actually use it, either way it's better than just saying "my Wii is broken" with no other context.
-
----
+Works on the Wii (RVL-001 and RVL-101) and Wii U vWii.
 
 ## Installation
 
-Just drop it in your apps folder like any other homebrew, nothing complicated about it.
+Copy the `WiiMedic` folder to `/apps/` on your SD card or USB drive, then launch it from the Homebrew Channel.
 
-**SD card:** copy the `WiiMedic` folder to `SD:/apps/`
-**USB drive:** copy it to `USB:/apps/`
-
-the folder should look like this:
 ```
 /apps/WiiMedic/
 ├── boot.dol
@@ -82,11 +50,9 @@ the folder should look like this:
 └── icon.png
 ```
 
-Launch it from the Homebrew Channel. I'd recommend running it under IOS58 if you can, it gives the best access to NAND and the ES functions, though it should work fine under most IOS versions.
-
----
-
 ## Controls
+
+Works with a Wii Remote or GameCube controller.
 
 | Button | Action |
 |--------|--------|
@@ -95,104 +61,88 @@ Launch it from the Homebrew Channel. I'd recommend running it under IOS58 if you
 | B | Back to menu |
 | HOME / START (GC) | Exit to Wii System Menu |
 
-Works with Wii Remote or GameCube controller, whichever you have plugged in.
-
----
-
 ## Sharing a report
 
-Run the diagnostics, go to Report Generator, save. then just pull the SD card out, stick it in your PC, open `WiiMedic_Report.txt`, and paste it wherever you're getting help. that's really all there is to it.
-
----
+1. Open Report Generator and save.
+2. Put the SD card or USB drive in your PC.
+3. Open `WiiMedic_Report.txt` and paste it wherever you're getting help.
 
 ## Building from source
 
-You'll need devkitPro with devkitPPC installed, plus libogc 3.0.0+ and libfat. I won't pretend the setup is super easy but the devkitPro website walks you through it pretty well.
+You need [devkitPro](https://devkitpro.org/) with devkitPPC, libogc 3.0.0+ and libfat.
 
 ```bash
 export DEVKITPPC=/opt/devkitpro/devkitPPC
 make
 ```
 
-to build a release zip:
+To build a release zip:
+
 ```bash
 make dist
-# outputs WiiMedic_v1.3.2.zip, ready to attach to a GitHub Release
 ```
-
----
-
-## Compatibility
-
-Works on all Wii models (RVL-001 and RVL-101) and Wii U vWii.
-
-**Toolchain:** devkitPPC (GCC for PowerPC)
-**Libraries:** libogc, libfat, wiiuse, bte
-
----
 
 ## Credits
 
-Developed by **PowFPS1**
+Made by **PowFPS1**.
 
 **Abdelali221** helped with the WiFi card info and AP scanning.
 
-built with [devkitPro](https://devkitpro.org/) and [libogc](https://github.com/devkitPro/libogc).
-
-thanks to r/WiiHacks and GBAtemp for the feedback and testing.
-
----
+Built with [devkitPro](https://devkitpro.org/) and [libogc](https://github.com/devkitPro/libogc). Thanks to r/WiiHacks and GBAtemp for feedback and testing.
 
 ## Changelog
 
-<details close>
-
 ### v1.3.2
-- **AP scan stride fixed** — The format B buffer parser was using `bss->length` directly as a byte stride, but the field is in 2-byte units. Caused garbled SSIDs and BSSIDs on affected IOS versions. Now uses the same `bss_entry_len()` calculation as format A.
-- **WiFi thread hang fixed** — If `LWP_CreateThread` failed when starting the `net_init` thread, the main thread would spin forever waiting for a done flag that would never be set. Now checks the return value and returns an error instead.
-- **NAND health score fixed** — `ISFS_GetUsage` failure was producing a bogus 100/100 GOOD score because usage counts were zeroed and the health calculation ran against them anyway. Score now shows N/A in both the UI and saved report when space data is unavailable.
-- **Scroll buffer truncation warning** — Output past 256 lines was silently dropped. Now overwrites the last line with a visible truncation warning so it's obvious something got cut off.
+- Fixed the AP scan showing garbled SSIDs and BSSIDs on some IOS versions (`bss->length` is in 2-byte units but was used as bytes)
+- Fixed an infinite hang if the WiFi thread failed to start
+- NAND health score now shows N/A when space data can't be read, instead of a false 100/100
+- Output over 256 lines now shows a warning that it was cut off
+
+<details>
+<summary>Older versions</summary>
 
 ### v1.3.1
-- **Loading spinner everywhere now** — Every diagnostic screen shows a live spinning animation while it's working now, not just the report generator. Same idea as before, just wasn't applied everywhere it should've been.
-- **HBC exit actually works now** — This one's kind of embarrassing, it was only trying the old `HAXX` (beta) and `JODI` (2010) title IDs, so if you were running a normal modern HBC install (`LULZ`, v1.0.8+) it would just put you into the System Menu instead of taking you back to HBC like it's meant to. Now it tries `LULZ` → `OHBC` (vWii) → `JODI` → `HAXX` → System Menu as a final resort.
-- **NAND space was backwards** — Turns out `ISFS_GetUsage` gives you free space, not used, and I had it flipped. Used/free numbers, health score, bar graphs, all of them were showing the opposite, so a NAND that was nearly full looked nearly empty. that's a pretty bad one to have shipped, but it's fixed now.
-- **Numbered report filenames fixed** — The alternate report path was writing to `sd://WiiMedic_Report_2.txt` with a double slash, which some FAT implementations just reject. fixed.
-- **Brick rating mismatch fixed** — The rating in the saved report was using a stricter BootMii/boot2 check than what showed live on screen, so you could get GOOD on the display and PARTIAL in the report for no reason. both use the same logic now.
-- **Cleaned up dead code** — `is_known_stub_revision()` Had a switch block that could never get hit. gone now.
-- **Network module refactored** — The IP config and connection test logic was copy-pasted in two spots, which is how bugs like the ones above happen, so I pulled it into one shared helper.
-- **Storage tips** — Added a note that SD cards over 32GB need to be FAT32, not exFAT, since that tends to trip people up.
+- Added the loading spinner to every diagnostic screen
+- Fixed exiting to the Homebrew Channel on v1.0.8+ installs. It now tries `LULZ`, `OHBC` (vWii), `JODI`, `HAXX`, then the System Menu
+- Fixed NAND used and free space being swapped, which also made the health score and bar graphs wrong
+- Fixed a double slash in the path for numbered reports, which some FAT implementations reject
+- Fixed the brick rating being different on screen and in the report
+- Added a note that SD cards over 32GB need to be FAT32, not exFAT
+- Removed dead code in `is_known_stub_revision()`
+- Moved the duplicated IP config and connection test code into one helper
 
 ### v1.3.0
-- **Loading indicator** — Report generation now shows a spinning animation during the steps that used to look frozen, so it's obvious something is actually happening and the app isn't dead
-- **Controller detection fixed** — A GC controller sitting at rest no longer shows as not detected, that was really annoying
-- **HBC exit fallback** — If the Homebrew Channel isn't installed under the usual title ID it tries the alternate one and falls back to the Wii System Menu instead of crashing silently
-- **IOS stub detection improved** — rev 65280 is now correctly flagged as a Nintendo stub placeholder
-- **IOS236 label corrected** — It's a cIOS installer slot, not BootMii IOS, my bad on that one
-- **Storage benchmark hardened** — The benchmark now aborts cleanly if storage fails mid-test
-- **Network functions use snprintf** — Was using bare sprintf which is unsafe
-- **NAND caching** — Report generator no longer re-runs the full NAND scan if you already ran it from the menu
-- **Priiloader info cached** — Eliminates redundant ISFS I/O cycles
-- **8KB stack buffer made static** — Avoids a large stack frame in the report generator
+- Added a loading animation to report generation
+- Fixed GameCube controllers showing as not detected when idle
+- Exiting now falls back to the System Menu if the Homebrew Channel isn't found
+- IOS revision 65280 is now detected as a Nintendo stub
+- Fixed the IOS236 label. It's a cIOS installer slot, not BootMii IOS
+- Storage benchmark now stops cleanly if storage fails mid-test
+- Replaced `sprintf` with `snprintf` in the network code
+- Reports reuse the NAND scan if you already ran it
+- Priiloader info is now cached
+- Made an 8KB stack buffer in the report generator static
 
 ### v1.2.0
-- Priiloader version detection (reads version string from NAND binary directly)
-- Threaded network initialization — UI stays responsive during tests
-- Battery display changed to show 0–4 bars matching the Wii Menu (still not perfect)
-- Fixed report truncation bug when WiFi hardware data is missing or corrupt
-- Added `s_wdinfo_valid` flag for better handling of corrupt WiFi hardware info
-- Improved stick drift detection across GameCube and Wii extension controllers
-- `memcpy`-based header patching in report generation
+- Added Priiloader version detection
+- Moved network setup to its own thread so the UI doesn't freeze
+- Battery now shows 0-4 bars like the Wii Menu (still not perfect)
+- Fixed reports getting cut off when WiFi hardware data is missing or corrupt
+- Added the `s_wdinfo_valid` flag for corrupt WiFi hardware info
+- Improved stick drift detection for GameCube and Wii extension controllers
+- Report headers are now patched with `memcpy`
 
 ### v1.1.0
-- Brick protection check (Priiloader, BootMii/boot2, BootMii/IOS) with overall rating
-- WiFi card info: MAC address, firmware version, country code, active channels
-- WiFi AP scanner: nearby networks with SSID, signal strength, channel, security type
-- Scrollable diagnostic screens (up/down line-by-line, left/right page)
-- Fixed Wii Remote detection in Controller Diagnostics and Report
-- Report now detects an existing file and asks whether to replace it, keep both, or cancel
-- Report saves to USB if no SD card is present
-- All module output goes through the scroll buffer now
+- Added the brick protection check (Priiloader, BootMii/boot2, BootMii/IOS)
+- Added WiFi card info: MAC address, firmware version, country code and channels
+- Added the AP scanner: SSID, signal strength, channel and security type
+- Added scrolling to diagnostic screens (up/down by line, left/right by page)
+- Fixed Wii Remote detection
+- Saving a report now asks whether to replace an existing one, keep both or cancel
+- Reports save to USB if there's no SD card
+- All module output now goes through the scroll buffer
 
 ### v1.0.0
 - Initial release
+
+</details>

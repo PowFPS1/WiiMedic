@@ -43,7 +43,7 @@ LDFLAGS		:=	-g $(MACHDEP) -Wl,-Map,$(TARGET).map
 #---------------------------------------------------------------------------------
 # any extra libraries we wish to link with the project
 #---------------------------------------------------------------------------------
-LIBS	:=	-lwiiuse -lbte -lfat -logc -lm
+LIBS	:=	-lasnd -lwiiuse -lbte -lfat -logc -lm
 
 #---------------------------------------------------------------------------------
 # automatically build a list of object files for our project
@@ -58,7 +58,9 @@ OFILES		:=	$(CFILES:$(SOURCES)/%.c=$(BUILD)/%.o) \
 				$(sFILES:$(SOURCES)/%.s=$(BUILD)/%.o) \
 				$(SFILES:$(SOURCES)/%.S=$(BUILD)/%.o)
 
-VERSION		:=	1.4.0
+VERSION		:=	2.0.0-beta1
+# the beta gets its own folder so it can sit next to 1.4
+APP_DIR		:=	WiiMedic2
 DIST_DIR	:=	$(CURDIR)/dist
 
 .PHONY: all clean dist install
@@ -107,10 +109,10 @@ install: all
 dist: all
 	@echo Creating release zip...
 	@rm -rf "$(DIST_DIR)"
-	@mkdir -p "$(DIST_DIR)/WiiMedic"
-	@cp -v "$(TARGET).dol" "$(DIST_DIR)/WiiMedic/boot.dol"
-	@cp -v "$(CURDIR)/meta.xml" "$(DIST_DIR)/WiiMedic/"
-	@if [ -f "$(CURDIR)/icon.png" ]; then cp -v "$(CURDIR)/icon.png" "$(DIST_DIR)/WiiMedic/"; fi
-	@cd "$(DIST_DIR)" && zip -r "$(CURDIR)/WiiMedic_v$(VERSION).zip" WiiMedic
+	@mkdir -p "$(DIST_DIR)/apps/$(APP_DIR)"
+	@cp -v "$(TARGET).dol" "$(DIST_DIR)/apps/$(APP_DIR)/boot.dol"
+	@cp -v "$(CURDIR)/meta.xml" "$(DIST_DIR)/apps/$(APP_DIR)/"
+	@if [ -f "$(CURDIR)/icon.png" ]; then cp -v "$(CURDIR)/icon.png" "$(DIST_DIR)/apps/$(APP_DIR)/"; fi
+	@cd "$(DIST_DIR)" && zip -r "$(CURDIR)/WiiMedic_v$(VERSION).zip" apps
 	@rm -rf "$(DIST_DIR)"
 	@echo Done. Release: WiiMedic_v$(VERSION).zip

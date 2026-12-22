@@ -10,6 +10,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "findings.h"
 #include "nand_health.h"
 #include "ui_common.h"
 
@@ -46,6 +47,7 @@ static char s_health_status[64] = "Not checked";
 static int  s_title_count   = 0;
 static int  s_ticket_count  = 0;
 static bool s_nand_run      = false;
+static int  s_import_count  = 0;      // leftovers from installs that didn't finish
 static bool s_usage_valid   = false;  // false if we couldn't read the space usage
 
 
@@ -121,7 +123,6 @@ void run_nand_health(void) {
     s32 ret;
     float cluster_pct = 0.0f, inode_pct = 0.0f;
 
-    ui_draw_info("Initializing NAND filesystem scan...");
     ui_printf("\n");
 
     ret = ISFS_Initialize();
@@ -204,6 +205,7 @@ void run_nand_health(void) {
 
         s_title_count  = title_cnt;
         s_ticket_count = ticket_cnt;
+        s_import_count = import_cnt;
 
         if (sys_cnt >= 0) {
             snprintf(buf, sizeof(buf), "%d entries", sys_cnt);
@@ -302,7 +304,6 @@ void run_nand_health(void) {
         ui_draw_info("Running low on inodes - lots of small files on NAND");
 
     ui_printf("\n");
-    ui_draw_ok("NAND health check complete");
 
     if (we_opened) ISFS_Deinitialize();
     s_nand_run = true;
@@ -353,4 +354,23 @@ void get_nand_health_report(char *buf, int bufsize) {
                  titles, tickets,
                  s_health_score, s_health_status);
     }
+}
+
+
+void get_nand_finding(Finding *f) {
+    u32 clusters = s_used_blocks + s_free_blocks;
+    u32 inodes   = s_used_inodes + s_free_inodes;
+
+    if (s_health_score < 0)
+        set_finding(f, FIND_WARN, "Couldn't read the Wii's memory", "Open this to see what went wrong.");
+    else if (s_bad_blocks > BAD_BLOCKS_WARN)
+        set_finding(f, FIND_BAD, "The Wii's memory is wearing out", "It has a lot of bad blocks. Make a NAND backup soon.");
+    else if (s_used_blocks * 100.0f > clusters * 85.0f)
+        set_finding(f, FIND_WARN, "The Wii's memory is almost full", "Delete channels or saves you don't need.");
+    else if (s_used_inodes * 100.0f > inodes * 85.0f)
+        set_finding(f, FIND_WARN, "Too many files in the Wii's memory", "Delete channels you don't need to free some up.");
+    else if (s_import_count > 0)
+        set_finding(f, FIND_WARN, "An install didn't finish", "Try installing the last channel or WAD again.");
+    else
+        set_finding(f, FIND_OK, "Wii memory is healthy", "");
 }

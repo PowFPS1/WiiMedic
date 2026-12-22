@@ -1,30 +1,24 @@
 <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <app version="1">
-  <name>WiiMedic</name>
+  <name>WiiMedic 2.0 beta</name>
   <coder>PowFPS1</coder>
-  <version>1.4.0</version>
+  <version>2.0.0-beta1</version>
   <release_date>20261221</release_date>
-  <short_description>System Diagnostic &amp; Health Monitor</short_description>
-  <long_description>WiiMedic is a comprehensive diagnostic and health monitoring tool for the Nintendo Wii.
+  <short_description>Checks your Wii for problems</short_description>
+  <long_description>WiiMedic checks your Wii and tells you what needs fixing.
 
-As Wii consoles age, hardware issues become more common. WiiMedic gives you a complete picture of your system's health in one place.
+This is a beta of the new version. The stable one is 1.4.
 
-FEATURES:
-- System Information: View hardware revision, firmware, region, video mode, memory stats
-- NAND Health Check: Scan NAND filesystem for usage, free space, and potential issues with visual bar graphs
-- IOS Installation Scan: Audit all installed IOS versions, detect stubs, custom IOS, and missing critical IOS
-- Storage Speed Test: Benchmark SD card and USB drive read/write speeds with performance ratings
-- Controller Diagnostics: Test GameCube controller ports and Wii Remote connections, detect stick drift
-- Network Test: Check WiFi module, IP configuration, and internet connectivity with latency measurement
-- Full Report Generator: Save a comprehensive text report to SD card that you can share online for community help
+Pick "Check my Wii" to run every check. Problems come first, each with what to do about it. The full report is saved to your SD card or USB drive, so you can share it when asking for help.
 
-Perfect for:
-- Diagnosing hardware issues on aging Wiis
-- Verifying your softmod setup is correct
-- Testing second-hand Wii consoles before buying
-- Sharing system info when asking for help on forums
-- Checking storage device compatibility and speed
+You can also run one check at a time:
+- System info and brick protection
+- Wii memory (NAND) health
+- Installed IOS and cIOS
+- SD card and USB speed
+- Live controller test, with sticks, buttons and rumble
+- WiFi and internet
 
-Navigation: Use D-Pad UP/DOWN to navigate, A to select, HOME to exit.
+Point at things with the Wii Remote or use the D-Pad. A selects, B goes back, HOME exits.
   </long_description>
 </app>

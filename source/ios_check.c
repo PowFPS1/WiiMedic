@@ -9,6 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "findings.h"
 #include "ios_check.h"
 #include "ui_common.h"
 
@@ -103,12 +104,12 @@ static void scan_failed(const char *msg) {
 
 
 void run_ios_check(void) {
+    s_scan_done = false;
     u32 title_count = 0;
     s32 ret;
     u32 i;
     int rpos = 0;
 
-    ui_draw_info("Scanning installed IOS slots...");
     ui_printf("\n");
 
     ret = ES_GetNumTitles(&title_count);
@@ -138,7 +139,6 @@ void run_ios_check(void) {
     qsort(title_list, title_count, sizeof(u64), compare_titles);
 
     ui_printf(UI_BCYAN "   %-8s %-12s %-10s %s\n" UI_RESET, "IOS", "Revision", "Status", "Notes");
-    ui_printf(UI_WHITE "   -------- ------------ ---------- --------------------------\n" UI_RESET);
 
     s_total_ios  = 0;
     s_stub_count = 0;
@@ -247,7 +247,6 @@ void run_ios_check(void) {
     }
 
     ui_printf("\n");
-    ui_draw_ok("IOS scan complete");
     s_scan_done = true;
 }
 
@@ -255,4 +254,14 @@ void run_ios_check(void) {
 void get_ios_check_report(char *buf, int bufsize) {
     strncpy(buf, s_report, bufsize - 1);
     buf[bufsize - 1] = '\0';
+}
+
+
+void get_ios_finding(Finding *f) {
+    if (!s_scan_done)
+        set_finding(f, FIND_WARN, "Couldn't read the IOS list", "Open this to see what went wrong.");
+    else if (s_cios_count == 0)
+        set_finding(f, FIND_WARN, "No cIOS installed", "USB loaders need one. Install d2x cIOS to use them.");
+    else
+        set_finding(f, FIND_OK, "Ready for USB loaders", "");
 }

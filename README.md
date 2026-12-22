@@ -17,19 +17,24 @@ WiiMedic is a homebrew app that checks your Wii's system info, NAND, IOS version
 
 If you find it useful, a star on the repo helps a lot.
 
-<img width="1919" height="1053" alt="WiiMedic main menu" src="https://github.com/user-attachments/assets/20356601-f0fa-4961-94dd-ac9b3471e12c" />
+![The WiiMedic 2.0 home screen](docs/home.png)
 
-*Main menu running in Dolphin*
+> This is the 2.0 beta. The stable version is [1.4](https://github.com/PowFPS1/WiiMedic/releases/latest).
 
 ## Features
 
-- **System Info:** firmware version, hardware revision, BootMii and Priiloader detection, and a brick protection rating
-- **NAND Check:** looks for leftover files, low space, bad blocks and interrupted title installs, then gives a health score out of 100
-- **IOS Scan:** lists every installed IOS, including cIOS and stubs
-- **Storage Speed Test:** benchmarks your SD card or USB drive
-- **Controller Diagnostics:** a snapshot of GameCube controller and Wii Remote input, plus battery level, stick drift and IR
-- **Network Test:** nearby access points, MAC address, WiFi firmware version and channels
-- **Report Generator:** saves everything to `WiiMedic_Report.txt` on your SD card, or USB if there's no SD card
+**Check my Wii** runs everything, then shows problems first, each with what to do about it. It also saves a report you can share.
+
+![Results after checking a Wii](docs/results.png)
+
+You can also open one check at a time:
+
+- **System:** firmware version, hardware revision, BootMii and Priiloader detection, and a brick protection rating
+- **Wii memory:** looks for leftover files, low space, bad blocks and interrupted installs, then gives the NAND a health score out of 100
+- **IOS:** lists every installed IOS, including cIOS and stubs
+- **Storage:** tests how fast your SD card and USB drive are
+- **Controllers:** a live test of buttons, sticks, rumble and batteries for Wii Remotes, Nunchuks and GameCube controllers
+- **Internet:** WiFi card info, nearby networks and whether you can get online
 
 ## Requirements
 
@@ -41,10 +46,10 @@ Works on the Wii (RVL-001 and RVL-101) and Wii U vWii.
 
 ## Installation
 
-Copy the `WiiMedic` folder to `/apps/` on your SD card or USB drive, then launch it from the Homebrew Channel.
+Extract the zip to the root of your SD card or USB drive, then launch it from the Homebrew Channel. The beta has its own folder, so it won't replace 1.4.
 
 ```
-/apps/WiiMedic/
+/apps/WiiMedic2/
 ├── boot.dol
 ├── meta.xml
 └── icon.png
@@ -56,14 +61,16 @@ Works with a Wii Remote or GameCube controller.
 
 | Button | Action |
 |--------|--------|
-| D-Pad Up/Down | Navigate |
+| Wii Remote pointer, D-Pad or stick | Move around |
 | A | Select |
-| B | Back to menu |
-| HOME / START (GC) | Exit to Wii System Menu |
+| B | Back |
+| HOME / START (GC) | Exit menu |
+
+The controller test uses every button, so the screen tells you how to leave it. You can turn the music off on the home screen.
 
 ## Sharing a report
 
-1. Open Report Generator and save.
+1. Pick Check my Wii. It saves the report when it's done.
 2. Put the SD card or USB drive in your PC.
 3. Open `WiiMedic_Report.txt` and paste it wherever you're getting help.
 
@@ -88,9 +95,18 @@ Made by **PowFPS1**.
 
 **Abdelali221** helped with the WiFi card info and AP scanning.
 
+The font is [M PLUS Rounded 1c](https://fonts.google.com/specimen/M+PLUS+Rounded+1c), under the Open Font License (see `licenses`).
+
 Built with [devkitPro](https://devkitpro.org/) and [libogc](https://github.com/devkitPro/libogc). Thanks to r/WiiHacks and GBAtemp for feedback and testing.
 
 ## Changelog
+
+### v2.0.0 beta 1
+- New look, with pointer controls, sounds and menu music
+- Check my Wii runs everything and lists problems first, each with what to do about it
+- New live controller test for buttons, sticks, rumble and batteries
+- The checks still run if there's nowhere to save a report
+- Works in 4:3 and 16:9
 
 ### v1.4.0
 - Fixed NAND used and free space being swapped, which made healthy Wiis score badly. If an older version gave you a low score, run it again

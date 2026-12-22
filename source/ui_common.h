@@ -10,7 +10,7 @@
 #include <gccore.h>
 
 /* App version */
-#define WIIMEDIC_VERSION "1.3.2"
+#define WIIMEDIC_VERSION "1.4.0"
 
 /* ANSI Color Codes - supported by libogc console */
 #define UI_RESET "\x1b[0m"
@@ -66,6 +66,10 @@ void ui_draw_footer(const char *msg);
 /* Print that routes through scroll buffer when active */
 int ui_printf(const char *fmt, ...);
 
+/* While quiet, everything drawn through ui_printf is dropped. The report uses
+ * this so running every module doesn't fill up the scroll buffer. */
+void ui_set_quiet(bool quiet);
+
 /* Start capturing output to scroll buffer */
 void ui_scroll_begin(void);
 
@@ -76,7 +80,7 @@ void ui_scroll_view(const char *title);
 void ui_wait_button(void);
 
 /* Spinner - shows an animated indicator with a message while work happens.
- * ui_spin_start must be paired with ui_spin_stop. */
+ * Calling ui_spin_start while it's already running just changes the message. */
 void ui_spin_start(const char *msg);
 void ui_spin_stop(void);
 

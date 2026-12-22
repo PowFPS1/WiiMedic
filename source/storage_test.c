@@ -22,11 +22,22 @@
 
 #define TEST_SIZE       (1024 * 1024)  // 1MB - big enough to get a real measurement
 #define BLOCK_SIZE      (32 * 1024)    // 32KB blocks, matches typical SD cluster size
-#define ITERATIONS      3              // average over 3 runs to smooth out caching
+#define MIN_RUNS        3
+#define MAX_RUNS        7              // only if the first ones are slow or don't agree
 #define SPEED_GOOD_KB   2000           // >= 2000 KB/s = thumbs up
 #define SPEED_OK_KB     1000           // >= 1000 KB/s = acceptable but not great
 
 static char s_report[4096];
+static bool s_test_done = false;
+
+bool has_storage_test_run(void) { return s_test_done; }
+
+
+typedef struct {
+    float write_kbs;
+    float read_kbs;
+    const char *error;  // NULL if the benchmark finished
+} BenchResult;
 
 
 static bool device_is_accessible(const char *path) {
@@ -36,6 +47,7 @@ static bool device_is_accessible(const char *path) {
 }
 
 
+// path has to end in a slash, like "sd:/".
 // looks at the root directory and counts files/folders.
 // also checks for /apps since that's the thing everyone actually cares about.
 static void show_device_info(const char *name, const char *path) {
@@ -55,7 +67,7 @@ static void show_device_info(const char *name, const char *path) {
         struct stat st;
         char full[512];
         if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0) continue;
-        snprintf(full, sizeof(full), "%s/%s", path, e->d_name);
+        snprintf(full, sizeof(full), "%s%s", path, e->d_name);
         if (stat(full, &st) == 0) {
             if (S_ISDIR(st.st_mode)) dirs++;
             else files++;
@@ -75,7 +87,7 @@ static void show_device_info(const char *name, const char *path) {
     // check for the apps folder - homebrew users care about this
     {
         char appspath[256];
-        snprintf(appspath, sizeof(appspath), "%s/apps", path);
+        snprintf(appspath, sizeof(appspath), "%sapps", path);
         DIR *ad = opendir(appspath);
         if (ad) {
             int app_count = 0;
@@ -91,12 +103,61 @@ static void show_device_info(const char *name, const char *path) {
 }
 
 
-static void run_benchmark(const char *name, const char *base) {
+// writes or reads the test file once. returns NULL, or what went wrong.
+static const char *time_one_run(const char *file, u8 *data, bool writing, float *kbs) {
+    const char *failed = writing ? "write error, card may be full or failing"
+                                 : "read error, storage may be failing";
+    int i;
+    FILE *fp = fopen(file, writing ? "wb" : "rb");
+    if (!fp) return writing ? "couldn't create a test file (write protected?)"
+                            : "couldn't read the test file back";
+
+    u64 t0 = gettime();
+    for (i = 0; i < TEST_SIZE / BLOCK_SIZE; i++) {
+        size_t n = writing ? fwrite(data, 1, BLOCK_SIZE, fp) : fread(data, 1, BLOCK_SIZE, fp);
+        if (n != BLOCK_SIZE) {
+            fclose(fp);
+            return failed;
+        }
+    }
+    // the last bit is only written out here, so this can fail too
+    if (fclose(fp) != 0 && writing) return failed;
+
+    float us = (float)ticks_to_microsecs(gettime() - t0);
+    *kbs = us > 0 ? (TEST_SIZE / 1024) * 1000000.0f / us : 0.0f;
+    return NULL;
+}
+
+
+// drives pause now and then to tidy up, which can ruin one run. so take the
+// middle run instead of the average, and do more before calling anything slow.
+static const char *measure(const char *file, u8 *data, bool writing, float *kbs) {
+    float runs[MAX_RUNS];  // slowest first
+    int n = 0;
+
+    while (n < MAX_RUNS) {
+        float speed = 0.0f;
+        const char *error = time_one_run(file, data, writing, &speed);
+        if (error) return error;
+
+        int i = n++;
+        for (; i > 0 && runs[i - 1] > speed; i--) runs[i] = runs[i - 1];
+        runs[i] = speed;
+        *kbs = runs[n / 2];
+
+        if (n < MIN_RUNS) continue;
+        bool agree = runs[n - 1] < runs[0] * 1.5f;
+        if (runs[0] > SPEED_GOOD_KB || (agree && *kbs > SPEED_OK_KB)) break;
+    }
+    return NULL;
+}
+
+
+static BenchResult run_benchmark(const char *name, const char *base) {
+    BenchResult res = { 0.0f, 0.0f, NULL };
     char testfile[256];
-    int blocks = TEST_SIZE / BLOCK_SIZE;
-    int i, iter;
-    u64 write_ticks = 0, read_ticks = 0;
-    float write_kbs, read_kbs;
+    int i;
+    float write_kbs = 0.0f, read_kbs = 0.0f;
     char buf[128];
 
     snprintf(testfile, sizeof(testfile), "%s/wiimedic_bench.tmp", base);
@@ -104,7 +165,8 @@ static void run_benchmark(const char *name, const char *base) {
     u8 *data = (u8 *)memalign(32, BLOCK_SIZE);
     if (!data) {
         ui_draw_err("Can't allocate benchmark buffer - out of memory?");
-        return;
+        res.error = "out of memory";
+        return res;
     }
 
     // fill with a known pattern so we can theoretically verify reads too
@@ -112,67 +174,20 @@ static void run_benchmark(const char *name, const char *base) {
     for (i = 0; i < BLOCK_SIZE; i++)
         data[i] = (u8)(i & 0xFF);
 
-    // --- write test ---
     ui_printf("   " UI_WHITE "Write test...\n" UI_RESET);
-
-    for (iter = 0; iter < ITERATIONS; iter++) {
-        FILE *fp = fopen(testfile, "wb");
-        if (!fp) {
-            char msg[128];
-            snprintf(msg, sizeof(msg), "Can't create temp file on %s - is it write protected?", name);
-            ui_draw_err(msg);
-            free(data);
-            return;
-        }
-
-        u64 t0 = gettime();
-        for (i = 0; i < blocks; i++) {
-            if ((int)fwrite(data, 1, BLOCK_SIZE, fp) != BLOCK_SIZE) {
-                ui_draw_err("Write error - card may be full or failing");
-                fclose(fp);
-                free(data);
-                remove(testfile);
-                return;
-            }
-        }
-        fflush(fp);
-        fclose(fp);
-        write_ticks += (gettime() - t0);
+    res.error = measure(testfile, data, true, &write_kbs);
+    if (!res.error) {
+        ui_printf("   " UI_WHITE "Read test...\n" UI_RESET);
+        res.error = measure(testfile, data, false, &read_kbs);
     }
-
-    {
-        float ms = (float)ticks_to_millisecs(write_ticks / ITERATIONS);
-        write_kbs = (ms > 0) ? (float)(TEST_SIZE / 1024) * 1000.0f / ms : 0.0f;
-    }
-
-    // --- read test ---
-    ui_printf("   " UI_WHITE "Read test...\n" UI_RESET);
-
-    for (iter = 0; iter < ITERATIONS; iter++) {
-        FILE *fp = fopen(testfile, "rb");
-        if (!fp) { ui_draw_err("Can't open temp file for reading"); break; }
-
-        u64 t0 = gettime();
-        for (i = 0; i < blocks; i++) {
-            if ((int)fread(data, 1, BLOCK_SIZE, fp) != BLOCK_SIZE) {
-                ui_draw_err("Read error - storage may be failing");
-                fclose(fp);
-                free(data);
-                remove(testfile);
-                return;
-            }
-        }
-        fclose(fp);
-        read_ticks += (gettime() - t0);
-    }
-
-    {
-        float ms = (float)ticks_to_millisecs(read_ticks / ITERATIONS);
-        read_kbs = (ms > 0) ? (float)(TEST_SIZE / 1024) * 1000.0f / ms : 0.0f;
-    }
-
     remove(testfile);
     free(data);
+
+    if (res.error) {
+        snprintf(buf, sizeof(buf), "%s test failed: %s", name, res.error);
+        ui_draw_err(buf);
+        return res;
+    }
 
     // --- results ---
     const char *wcolor = (write_kbs > SPEED_GOOD_KB) ? UI_BGREEN :
@@ -195,6 +210,20 @@ static void run_benchmark(const char *name, const char *base) {
         ui_draw_err("Speed Rating: Slow - game loading may be affected");
         ui_draw_info("Consider a faster SD card or USB drive");
     }
+
+    res.write_kbs = write_kbs;
+    res.read_kbs  = read_kbs;
+    return res;
+}
+
+
+static int report_result(int rpos, const char *name, BenchResult res) {
+    if (res.error)
+        return rpos + snprintf(s_report + rpos, sizeof(s_report) - rpos,
+                               "%s: FAILED - %s\n", name, res.error);
+    return rpos + snprintf(s_report + rpos, sizeof(s_report) - rpos,
+                           "%s: Write %.2f MB/s, Read %.2f MB/s\n",
+                           name, res.write_kbs / 1024.0f, res.read_kbs / 1024.0f);
 }
 
 
@@ -212,9 +241,7 @@ void run_storage_test(void) {
 
     if (sd_ok) {
         show_device_info("SD Card", "sd:/");
-        run_benchmark("SD Card", "sd:");
-        rpos += snprintf(s_report + rpos, sizeof(s_report) - rpos,
-                         "SD Card: Present, benchmark completed\n");
+        rpos = report_result(rpos, "SD Card", run_benchmark("SD Card", "sd:"));
     } else {
         ui_draw_warn("SD Card not found");
         ui_draw_info("Insert an SD card and re-run");
@@ -226,9 +253,7 @@ void run_storage_test(void) {
 
     if (usb_ok) {
         show_device_info("USB Drive", "usb:/");
-        run_benchmark("USB Drive", "usb:");
-        rpos += snprintf(s_report + rpos, sizeof(s_report) - rpos,
-                         "USB: Present, benchmark completed\n");
+        rpos = report_result(rpos, "USB Drive", run_benchmark("USB Drive", "usb:"));
     } else {
         ui_printf("   " UI_WHITE "No USB drive detected (that's fine if you don't have one)\n" UI_RESET);
         ui_draw_info("USB must go in the port closest to the edge of the Wii");
@@ -247,6 +272,8 @@ void run_storage_test(void) {
 
     ui_printf("\n");
     ui_draw_ok("Storage test complete");
+    // with nothing plugged in there's nothing worth keeping, so check again next time
+    s_test_done = sd_ok || usb_ok;
 }
 
 

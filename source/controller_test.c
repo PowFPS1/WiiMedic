@@ -16,6 +16,13 @@
 static int s_gc_detected  = 0;
 static int s_wm_detected  = 0;
 
+// how far from center a stick can rest before we call it drift
+#define GC_DRIFT       8.0f
+#define NUNCHUK_DRIFT 15.0f
+
+// one line per controller for the report, filled in by scan_controllers_quick
+static char s_details[768];
+
 
 // maps raw battery level byte to bars (0-4).
 // the thresholds come from actual measured values on real hardware.
@@ -29,6 +36,36 @@ static unsigned battery_raw_to_bars(u8 raw) {
 }
 
 
+static const char *extension_name(u32 type) {
+    switch (type) {
+        case WPAD_EXP_NONE:        return "No Extension";
+        case WPAD_EXP_NUNCHUK:     return "Nunchuk";
+        case WPAD_EXP_CLASSIC:     return "Classic Controller";
+        case WPAD_EXP_GUITARHERO3: return "Guitar Hero Controller";
+        case WPAD_EXP_WIIBOARD:    return "Balance Board";
+        default:                   return "Unknown Extension";
+    }
+}
+
+
+static float stick_dist(int x, int y) {
+    return sqrtf((float)(x * x + y * y));
+}
+
+
+// returns a bitmask of connected GC ports. a port can come back empty if it's
+// read twice in the same frame, so look over a few frames instead of once.
+static u32 scan_gc_ports(void) {
+    u32 mask = 0;
+    int i;
+    for (i = 0; i < 4; i++) {
+        VIDEO_WaitVSync();
+        mask |= PAD_ScanPads();
+    }
+    return mask;
+}
+
+
 static void test_gc_controllers(void) {
     int port;
     char buf[64];
@@ -36,8 +73,7 @@ static void test_gc_controllers(void) {
     ui_draw_section("GameCube Controller Ports");
     s_gc_detected = 0;
 
-    // PAD_ScanPads returns a bitmask of connected ports
-    u32 connected = PAD_ScanPads();
+    u32 connected = scan_gc_ports();
 
     for (port = 0; port < 4; port++) {
         if (!(connected & (1 << port))) {
@@ -78,15 +114,15 @@ static void test_gc_controllers(void) {
         // drift check - 8 units from center with no buttons held is suspicious.
         // real drift is usually way more than this but it's a starting point.
         {
-            float d = sqrtf((float)(sx*sx + sy*sy));
-            if (d > 8.0f && btns == 0) {
+            float d = stick_dist(sx, sy);
+            if (d > GC_DRIFT && btns == 0) {
                 snprintf(buf, sizeof(buf), "Main stick may be drifting (dist from center: %.0f)", d);
                 ui_draw_warn(buf);
             }
         }
         {
-            float d = sqrtf((float)(cx*cx + cy*cy));
-            if (d > 8.0f && btns == 0) {
+            float d = stick_dist(cx, cy);
+            if (d > GC_DRIFT && btns == 0) {
                 snprintf(buf, sizeof(buf), "C-Stick may be drifting (dist from center: %.0f)", d);
                 ui_draw_warn(buf);
             }
@@ -122,15 +158,7 @@ static void test_wiimotes(void) {
         if (ret == WPAD_ERR_NONE) {
             s_wm_detected++;
 
-            const char *ext;
-            switch (type) {
-                case WPAD_EXP_NONE:       ext = "No Extension";          break;
-                case WPAD_EXP_NUNCHUK:    ext = "Nunchuk";               break;
-                case WPAD_EXP_CLASSIC:    ext = "Classic Controller";    break;
-                case WPAD_EXP_GUITARHERO3:ext = "Guitar Hero Controller";break;
-                case WPAD_EXP_WIIBOARD:   ext = "Balance Board";         break;
-                default:                  ext = "Unknown Extension";     break;
-            }
+            const char *ext = extension_name(type);
 
             snprintf(buf, sizeof(buf), "Wii Remote %d: CONNECTED", chan + 1);
             ui_draw_ok(buf);
@@ -167,14 +195,14 @@ static void test_wiimotes(void) {
 
                 // nunchuk stick - check for drift same way as GC sticks
                 if (type == WPAD_EXP_NUNCHUK) {
-                    s8 nx = wd->exp.nunchuk.js.pos.x - wd->exp.nunchuk.js.center.x;
-                    s8 ny = wd->exp.nunchuk.js.pos.y - wd->exp.nunchuk.js.center.y;
+                    int nx = wd->exp.nunchuk.js.pos.x - wd->exp.nunchuk.js.center.x;
+                    int ny = wd->exp.nunchuk.js.pos.y - wd->exp.nunchuk.js.center.y;
 
                     snprintf(buf, sizeof(buf), "X=%+4d  Y=%+4d", nx, ny);
                     ui_draw_kv("  Nunchuk Stick", buf);
 
-                    float d = sqrtf((float)(nx*nx + ny*ny));
-                    if (d > 15.0f) {
+                    float d = stick_dist(nx, ny);
+                    if (d > NUNCHUK_DRIFT) {
                         snprintf(buf, sizeof(buf), "Nunchuk stick might be drifting (dist: %.0f)", d);
                         ui_draw_warn(buf);
                     }
@@ -201,7 +229,6 @@ void run_controller_test(void) {
     ui_draw_info("BEFORE running this, otherwise they won't register.");
     ui_printf("\n");
 
-    PAD_ScanPads();
     WPAD_ScanPads();
 
     test_gc_controllers();
@@ -223,15 +250,25 @@ void run_controller_test(void) {
 }
 
 
-// quick version used by the report generator - just needs counts, not UI output
+// quick version used by the report generator, no UI output
 void scan_controllers_quick(void) {
-    int i;
+    int i, pos = 0;
 
+    s_details[0]  = '\0';
     s_gc_detected = 0;
     {
-        u32 mask = PAD_ScanPads();
+        u32 mask = scan_gc_ports();
         for (i = 0; i < 4; i++) {
-            if (mask & (1 << i)) s_gc_detected++;
+            if (!(mask & (1 << i))) continue;
+            s_gc_detected++;
+
+            int sx = PAD_StickX(i),    sy = PAD_StickY(i);
+            int cx = PAD_SubStickX(i), cy = PAD_SubStickY(i);
+            bool drift = stick_dist(sx, sy) > GC_DRIFT || stick_dist(cx, cy) > GC_DRIFT;
+            pos += snprintf(s_details + pos, sizeof(s_details) - pos,
+                            "GC Port %d:           Stick %d,%d  C-Stick %d,%d%s\n",
+                            i + 1, sx, sy, cx, cy,
+                            drift ? "  (possible drift, or being held)" : "");
         }
     }
 
@@ -243,8 +280,22 @@ void scan_controllers_quick(void) {
     }
     for (i = 0; i < 4; i++) {
         u32 type;
-        if (WPAD_Probe(i, &type) == WPAD_ERR_NONE)
-            s_wm_detected++;
+        if (WPAD_Probe(i, &type) != WPAD_ERR_NONE) continue;
+        s_wm_detected++;
+
+        WPADData *wd = WPAD_Data(i);
+        if (!wd) continue;
+        pos += snprintf(s_details + pos, sizeof(s_details) - pos,
+                        "Wii Remote %d:        %s, battery %u/4",
+                        i + 1, extension_name(type), battery_raw_to_bars(wd->battery_level));
+        if (type == WPAD_EXP_NUNCHUK) {
+            int nx = wd->exp.nunchuk.js.pos.x - wd->exp.nunchuk.js.center.x;
+            int ny = wd->exp.nunchuk.js.pos.y - wd->exp.nunchuk.js.center.y;
+            pos += snprintf(s_details + pos, sizeof(s_details) - pos, ", stick %d,%d%s",
+                            nx, ny, stick_dist(nx, ny) > NUNCHUK_DRIFT ?
+                            " (possible drift, or being held)" : "");
+        }
+        pos += snprintf(s_details + pos, sizeof(s_details) - pos, "\n");
     }
 }
 
@@ -254,6 +305,7 @@ void get_controller_test_report(char *buf, int bufsize) {
              "=== CONTROLLER DIAGNOSTICS ===\n"
              "GameCube Ports Active: %d / 4\n"
              "Wii Remotes Connected: %d / 4\n"
+             "%s"
              "\n",
-             s_gc_detected, s_wm_detected);
+             s_gc_detected, s_wm_detected, s_details);
 }

@@ -18,16 +18,35 @@
 #define NAND_TOTAL_CLUSTERS 32768
 #define NAND_TOTAL_INODES   6143
 
+// bad blocks are 8 clusters each. NAND chips are allowed to ship with some,
+// up to about 80 on this size, so only complain above that.
+#define CLUSTERS_PER_BLOCK  8
+#define BAD_BLOCKS_WARN     80
+
+// what ISFS_GetStats fills in (7 words, see wiibrew /dev/fs)
+typedef struct {
+    u32 cluster_size;
+    u32 free_clusters;
+    u32 used_clusters;
+    u32 bad_clusters;
+    u32 reserved_clusters;
+    u32 free_inodes;
+    u32 used_inodes;
+} NandStats;
+
 static u32  s_used_blocks   = 0;
 static u32  s_free_blocks   = 0;
 static u32  s_used_inodes   = 0;
 static u32  s_free_inodes   = 0;
-static int  s_health_score  = 100;
-static char s_health_status[64] = "Unknown";
+static u32  s_bad_blocks    = 0;
+static u32  s_reserved      = 0;      // clusters the filesystem keeps for itself
+static bool s_stats_valid   = false;  // true if bad/reserved counts are real
+static int  s_health_score  = -1;     // -1 = no score
+static char s_health_status[64] = "Not checked";
 static int  s_title_count   = 0;
 static int  s_ticket_count  = 0;
 static bool s_nand_run      = false;
-static bool s_usage_valid   = false;  // false if ISFS_GetUsage failed
+static bool s_usage_valid   = false;  // false if we couldn't read the space usage
 
 
 bool has_nand_health_run(void) { return s_nand_run; }
@@ -49,6 +68,55 @@ static int count_nand_entries(const char *path) {
 }
 
 
+// reads how full the NAND is. ISFS_GetStats covers the whole chip and also
+// knows about bad blocks. if that fails, ISFS_GetUsage gives the USED counts
+// for a path (used, not free!) and we work out the rest from the totals.
+static s32 read_usage(void) {
+    static u8 raw[64] ATTRIBUTE_ALIGN(32);
+    NandStats st;
+    s32 ret;
+
+    s_usage_valid = s_stats_valid = false;
+    s_used_blocks = s_free_blocks = s_used_inodes = s_free_inodes = 0;
+    s_bad_blocks  = s_reserved    = 0;
+
+    memset(raw, 0, sizeof(raw));
+    ret = ISFS_GetStats(raw);
+    if (ret >= 0) {
+        memcpy(&st, raw, sizeof(st));
+        u64 clusters = (u64)st.free_clusters + st.used_clusters +
+                       st.bad_clusters + st.reserved_clusters;
+        u64 inodes   = (u64)st.free_inodes + st.used_inodes;
+        // make sure it adds up to a NAND before trusting it
+        if (st.used_clusters > 0 && clusters <= NAND_TOTAL_CLUSTERS &&
+            st.used_inodes > 0 && inodes <= NAND_TOTAL_INODES + 1) {
+            s_used_blocks = st.used_clusters;
+            s_free_blocks = st.free_clusters;
+            s_used_inodes = st.used_inodes;
+            s_free_inodes = st.free_inodes;
+            s_bad_blocks  = (st.bad_clusters + CLUSTERS_PER_BLOCK - 1) / CLUSTERS_PER_BLOCK;
+            s_reserved    = st.reserved_clusters;
+            s_usage_valid = s_stats_valid = true;
+            return 0;
+        }
+    }
+
+    u32 used_clusters = 0, used_inodes = 0;
+    ret = ISFS_GetUsage("/", &used_clusters, &used_inodes);
+    if (ret < 0) return ret;
+    if (used_clusters == 0 || used_clusters > NAND_TOTAL_CLUSTERS ||
+        used_inodes == 0   || used_inodes > NAND_TOTAL_INODES)
+        return -1;
+
+    s_used_blocks = used_clusters;
+    s_free_blocks = NAND_TOTAL_CLUSTERS - used_clusters;
+    s_used_inodes = used_inodes;
+    s_free_inodes = NAND_TOTAL_INODES - used_inodes;
+    s_usage_valid = true;
+    return 0;
+}
+
+
 void run_nand_health(void) {
     s32 ret;
     float cluster_pct = 0.0f, inode_pct = 0.0f;
@@ -64,57 +132,65 @@ void run_nand_health(void) {
         snprintf(msg, sizeof(msg), "Error code: %d", ret);
         ui_draw_info(msg);
         ui_draw_warn("Try running on IOS58 or a cIOS that allows NAND access");
+        s_health_score = -1;
+        strcpy(s_health_status, "NAND could not be opened");
         return;
     }
 
-    // ISFS_GetUsage returns FREE counts, not used.
-    // subtract from totals to get the actual used numbers.
-    u32 free_clusters = 0, free_inodes = 0;
-    s_usage_valid = false;
-    ret = ISFS_GetUsage("/", &free_clusters, &free_inodes);
-    if (ret >= 0) {
-        s_free_blocks = (free_clusters <= NAND_TOTAL_CLUSTERS) ? free_clusters : 0;
-        s_free_inodes = (free_inodes   <= NAND_TOTAL_INODES)   ? free_inodes   : 0;
-        s_used_blocks = NAND_TOTAL_CLUSTERS - s_free_blocks;
-        s_used_inodes = NAND_TOTAL_INODES   - s_free_inodes;
-        s_usage_valid = true;
-    } else {
-        // GetUsage failing isn't fatal, we can still do the dir scan,
+    ret = read_usage();
+    if (ret < 0) {
+        // not fatal, we can still do the dir scan,
         // but we must NOT compute a health score from zero data.
         char errmsg[80];
-        snprintf(errmsg, sizeof(errmsg), "ISFS_GetUsage failed (%d) - space data unavailable", ret);
+        snprintf(errmsg, sizeof(errmsg), "Couldn't read NAND usage (%d) - space data unavailable", ret);
         ui_draw_warn(errmsg);
-        s_free_blocks = s_free_inodes = 0;
-        s_used_blocks = s_used_inodes = 0;
     }
 
-    ui_draw_section("NAND Storage Usage");
-    {
+    // percentages are out of what files can actually use
+    u32 cluster_total = s_used_blocks + s_free_blocks;
+    u32 inode_total   = s_used_inodes + s_free_inodes;
+
+    if (s_usage_valid) {
         char buf[64];
 
-        snprintf(buf, sizeof(buf), "%u / %u clusters", s_used_blocks, (u32)NAND_TOTAL_CLUSTERS);
-        ui_draw_kv("Clusters Used", buf);
+        ui_draw_section("NAND Storage Usage");
 
-        // 16 KB per cluster, convert to MB for the free display
-        snprintf(buf, sizeof(buf), "%u clusters (%.1f MB free)",
+        // 16 KB per cluster, convert to MB for display
+        snprintf(buf, sizeof(buf), "%u clusters (%.1f MB)",
+                 s_used_blocks, (float)s_used_blocks * 16.0f / 1024.0f);
+        ui_draw_kv("Used", buf);
+
+        snprintf(buf, sizeof(buf), "%u clusters (%.1f MB)",
                  s_free_blocks, (float)s_free_blocks * 16.0f / 1024.0f);
-        ui_draw_kv("Clusters Free", buf);
-    }
+        ui_draw_kv("Free", buf);
 
-    ui_printf("\n   Cluster Usage:\n");
-    ui_draw_bar(s_used_blocks, NAND_TOTAL_CLUSTERS, 40);
+        ui_printf("\n   Cluster Usage:\n");
+        ui_draw_bar(s_used_blocks, cluster_total, 40);
 
-    {
-        char buf[64];
-        snprintf(buf, sizeof(buf), "%u / %u", s_used_inodes, (u32)NAND_TOTAL_INODES);
+        snprintf(buf, sizeof(buf), "%u / %u", s_used_inodes, inode_total);
         ui_draw_kv("Inodes Used", buf);
 
         snprintf(buf, sizeof(buf), "%u", s_free_inodes);
         ui_draw_kv("Inodes Free", buf);
-    }
 
-    ui_printf("\n   Inode Usage:\n");
-    ui_draw_bar(s_used_inodes, NAND_TOTAL_INODES, 40);
+        ui_printf("\n   Inode Usage:\n");
+        ui_draw_bar(s_used_inodes, inode_total, 40);
+
+        ui_draw_section("NAND Chip");
+        if (s_stats_valid) {
+            snprintf(buf, sizeof(buf), "%u", s_bad_blocks);
+            ui_draw_kv_color("Bad Blocks",
+                             s_bad_blocks > BAD_BLOCKS_WARN ? UI_BYELLOW : UI_BGREEN, buf);
+            snprintf(buf, sizeof(buf), "%u clusters", s_reserved);
+            ui_draw_kv("Reserved", buf);
+            if (s_bad_blocks > BAD_BLOCKS_WARN)
+                ui_draw_warn("More bad blocks than normal - make a NAND backup");
+            else if (s_bad_blocks > 0)
+                ui_draw_info("A few bad blocks are normal, the Wii skips them");
+        } else {
+            ui_draw_kv("Bad Blocks", "Couldn't read");
+        }
+    }
 
     ui_draw_section("NAND Directory Scan");
     {
@@ -170,12 +246,12 @@ void run_nand_health(void) {
 
         // health score calculation. completely arbitrary thresholds but
         // they seem reasonable. dock points for high usage and leftover junk.
-        // skip the score entirely if ISFS_GetUsage failed - zeroed-out usage
+        // skip the score entirely if the usage read failed - zeroed-out usage
         // data would produce a bogus perfect 100/100 score.
         if (s_usage_valid) {
             s_health_score = 100;
-            cluster_pct = (float)s_used_blocks * 100.0f / (float)NAND_TOTAL_CLUSTERS;
-            inode_pct   = (float)s_used_inodes * 100.0f / (float)NAND_TOTAL_INODES;
+            cluster_pct = (float)s_used_blocks * 100.0f / (float)cluster_total;
+            inode_pct   = (float)s_used_inodes * 100.0f / (float)inode_total;
 
             if      (cluster_pct > 95.0f) s_health_score -= 30;
             else if (cluster_pct > 85.0f) s_health_score -= 15;
@@ -187,6 +263,7 @@ void run_nand_health(void) {
 
             if (import_cnt > 0) s_health_score -= 10;
             if (tmp_cnt > 10)   s_health_score -= 5;
+            if (s_bad_blocks > BAD_BLOCKS_WARN) s_health_score -= 25;
             if (s_health_score < 0) s_health_score = 0;
         } else {
             // mark score as unavailable so the report doesn't mislead
@@ -198,7 +275,7 @@ void run_nand_health(void) {
     {
         char msg[128];
         if (s_health_score < 0) {
-            // ISFS_GetUsage failed - can't give a meaningful score
+            // usage read failed - can't give a meaningful score
             ui_printf("\n");
             ui_draw_warn("NAND Health Score: N/A (space data unavailable)");
         } else if (s_health_score >= 80) {
@@ -233,19 +310,30 @@ void run_nand_health(void) {
 
 
 void get_nand_health_report(char *buf, int bufsize) {
+    char bad[32], titles[16], tickets[16];
+
+    // -1 means the Wii wouldn't let us look in that folder
+    if (s_title_count >= 0) snprintf(titles, sizeof(titles), "%d", s_title_count);
+    else                    strcpy(titles, "No access");
+    if (s_ticket_count >= 0) snprintf(tickets, sizeof(tickets), "%d", s_ticket_count);
+    else                     strcpy(tickets, "No access");
+
+    if (s_stats_valid) snprintf(bad, sizeof(bad), "%u", s_bad_blocks);
+    else               strcpy(bad, "N/A");
+
     if (s_health_score < 0) {
         snprintf(buf, bufsize,
                  "=== NAND HEALTH CHECK ===\n"
-                 "Clusters Used:       N/A (ISFS_GetUsage failed)\n"
+                 "Clusters Used:       N/A\n"
                  "Clusters Free:       N/A\n"
                  "Inodes Used:         N/A\n"
                  "Inodes Free:         N/A\n"
-                 "Title Categories:    %d\n"
-                 "Ticket Groups:       %d\n"
+                 "Title Categories:    %s\n"
+                 "Ticket Groups:       %s\n"
                  "Health Score:        N/A\n"
-                 "Status:              Space data unavailable\n"
+                 "Status:              %s\n"
                  "\n",
-                 s_title_count, s_ticket_count);
+                 titles, tickets, s_health_status);
     } else {
         snprintf(buf, bufsize,
                  "=== NAND HEALTH CHECK ===\n"
@@ -253,14 +341,16 @@ void get_nand_health_report(char *buf, int bufsize) {
                  "Clusters Free:       %u\n"
                  "Inodes Used:         %u / %u\n"
                  "Inodes Free:         %u\n"
-                 "Title Categories:    %d\n"
-                 "Ticket Groups:       %d\n"
+                 "Bad Blocks:          %s\n"
+                 "Title Categories:    %s\n"
+                 "Ticket Groups:       %s\n"
                  "Health Score:        %d/100\n"
                  "Status:              %s\n"
                  "\n",
-                 s_used_blocks, (u32)NAND_TOTAL_CLUSTERS, s_free_blocks,
-                 s_used_inodes, (u32)NAND_TOTAL_INODES,   s_free_inodes,
-                 s_title_count, s_ticket_count,
+                 s_used_blocks, s_used_blocks + s_free_blocks, s_free_blocks,
+                 s_used_inodes, s_used_inodes + s_free_inodes, s_free_inodes,
+                 bad,
+                 titles, tickets,
                  s_health_score, s_health_status);
     }
 }

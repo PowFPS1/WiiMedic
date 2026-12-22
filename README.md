@@ -24,10 +24,10 @@ If you find it useful, a star on the repo helps a lot.
 ## Features
 
 - **System Info:** firmware version, hardware revision, BootMii and Priiloader detection, and a brick protection rating
-- **NAND Check:** looks for leftover files, low space and interrupted title installs, then gives a health score out of 100
+- **NAND Check:** looks for leftover files, low space, bad blocks and interrupted title installs, then gives a health score out of 100
 - **IOS Scan:** lists every installed IOS, including cIOS and stubs
 - **Storage Speed Test:** benchmarks your SD card or USB drive
-- **Controller Diagnostics:** live input for GameCube controllers and Wii Remotes, plus battery level, stick drift and IR
+- **Controller Diagnostics:** a snapshot of GameCube controller and Wii Remote input, plus battery level, stick drift and IR
 - **Network Test:** nearby access points, MAC address, WiFi firmware version and channels
 - **Report Generator:** saves everything to `WiiMedic_Report.txt` on your SD card, or USB if there's no SD card
 
@@ -91,6 +91,23 @@ Made by **PowFPS1**.
 Built with [devkitPro](https://devkitpro.org/) and [libogc](https://github.com/devkitPro/libogc). Thanks to r/WiiHacks and GBAtemp for feedback and testing.
 
 ## Changelog
+
+### v1.4.0
+- Fixed NAND used and free space being swapped, which made healthy Wiis score badly. If an older version gave you a low score, run it again
+- NAND check now shows the real number of bad blocks
+- Fixed the brick rating saying GOOD when nothing could rescue the Wii. It now only counts Priiloader, and says NOT SURE when it can't tell
+- Reports now run every check for you. IOS and storage used to say "Not run yet" unless you opened them first
+- Reports no longer include WiFi network names, network addresses or your Wii's MAC address. These could show where you live if you posted a report online
+- Reports now include storage speeds, storage errors, sticks, batteries and extensions
+- Fixed a possible crash from two loading spinners running at once during a report
+- WiiMedic now tells you if the report didn't save properly
+- cIOS in slot 248 is now detected
+- IOS scan now recognizes Nintendo's stubs, like IOS60 v6400, instead of calling them OK. The list is sorted too
+- Network test no longer says the WiFi module is working when it isn't responding
+- Fixed the WiFi card info showing random values when the Wii couldn't read it, and the channel list being off by one
+- The speed test no longer calls a drive slow because of one bad run
+- Fixed GameCube controllers sometimes showing as "Nothing here"
+- A failed NAND check no longer shows as 100/100 in the report
 
 ### v1.3.2
 - Fixed the AP scan showing garbled SSIDs and BSSIDs on some IOS versions (`bss->length` is in 2-byte units but was used as bytes)

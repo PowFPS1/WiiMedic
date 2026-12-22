@@ -22,6 +22,10 @@
 // kinda annoying that there's no "is it initialized" query, but whatever
 #define ISFS_EALREADY -105
 
+// file doesn't exist. anything else (like -102, access denied) means we
+// couldn't look, which is not the same as "not there"
+#define ISFS_ENOTFOUND -106
+
 
 // grabs the content ID that the system menu is currently booting.
 // priiloader hooks in here and boots a different content, so if the
@@ -55,7 +59,9 @@ static u32 get_SM_boot_content_id(void) {
 // checks if priiloader is installed.
 // looks for loader.ini or the backup .app file
 // that priiloader creates when it installs itself.
-static bool detect_priiloader(void) {
+// *checked is set to false if something stopped us from looking properly.
+static bool detect_priiloader(bool *checked) {
+    *checked = false;
     u32 content_id = get_SM_boot_content_id();
     if (content_id == 0) return false;
 
@@ -64,6 +70,7 @@ static bool detect_priiloader(void) {
     if (isfs_res < 0 && isfs_res != ISFS_EALREADY)
         return false;
 
+    *checked = true;
     bool found = false;
     char path[ISFS_MAXPATH];
 
@@ -80,6 +87,7 @@ static bool detect_priiloader(void) {
             ISFS_Close(fd);
             break;
         }
+        if (fd != ISFS_ENOTFOUND) *checked = false;
     }
 
     // if that didn't work, check for the backup SM app priiloader makes
@@ -91,6 +99,8 @@ static bool detect_priiloader(void) {
         if (fd >= 0) {
             found = true;
             ISFS_Close(fd);
+        } else if (fd != ISFS_ENOTFOUND) {
+            *checked = false;
         }
     }
 
@@ -224,18 +234,66 @@ static int get_boot1_bootmii_compatible(void) {
 // the report generator calls us
 static bool s_cached        = false;
 static bool s_has_priiloader= false;
+static bool s_prii_checked  = false; // false = couldn't read the files, so unknown
 static char s_prii_ver[32]  = "";
 static bool s_has_bm_ios    = false;
 static int  s_boot1_ok      = -2; // -2 means "haven't checked yet"
 
 static void collect_protection_info(void) {
     if (s_cached) return;
-    s_has_priiloader = detect_priiloader();
+    s_has_priiloader = detect_priiloader(&s_prii_checked);
     if (s_has_priiloader)
         get_priiloader_version(s_prii_ver, sizeof(s_prii_ver));
     s_boot1_ok   = get_boot1_bootmii_compatible();
     s_has_bm_ios = detect_bootmii_ios();
     s_cached = true;
+}
+
+
+// can BootMii go in boot2 on this Wii? this only says whether it's possible.
+// there's no reliable way from here to tell if it's actually installed there.
+typedef enum { BOOT2_NO, BOOT2_MAYBE, BOOT2_YES } Boot2Support;
+
+static Boot2Support get_boot2_support(const char **text) {
+    u32 boot2_ver = 0;
+
+    if (SYS_GetHollywoodRevision() >= 0x21) {
+        *text = "Not possible (late hardware)";
+        return BOOT2_NO;
+    }
+    if (s_boot1_ok == 1) {
+        *text = "Possible (boot1a/b)";
+        return BOOT2_YES;
+    }
+    if (s_boot1_ok == 0) {
+        *text = "Not possible (boot1c/d)";
+        return BOOT2_NO;
+    }
+    if (s_boot1_ok == 2) {
+        *text = "Unknown boot1 version";
+        return BOOT2_MAYBE;
+    }
+    // OTP read failed, guess from boot2 version as a fallback
+    if (ES_GetBoot2Version(&boot2_ver) >= 0 && boot2_ver <= 4) {
+        *text = "Might be possible";
+        return BOOT2_MAYBE;
+    }
+    *text = "Probably not possible";
+    return BOOT2_NO;
+}
+
+
+// can this Wii be rescued if the Wii Menu stops loading?
+// only counts things that are installed AND start before the Wii Menu.
+// BootMii as IOS doesn't count, it needs a working menu to be launched.
+typedef enum { PROTECT_NONE, PROTECT_UNSURE, PROTECT_GOOD } Protection;
+
+static Protection get_protection(void) {
+    const char *unused;
+    if (s_has_priiloader) return PROTECT_GOOD;
+    if (!s_prii_checked) return PROTECT_UNSURE;
+    if (get_boot2_support(&unused) != BOOT2_NO) return PROTECT_UNSURE;
+    return PROTECT_NONE;
 }
 
 
@@ -352,52 +410,45 @@ void run_system_info(void) {
 
     ui_draw_section("Brick Protection");
     {
-        int protection_count = 0;
+        const char *boot2_text;
+        Boot2Support boot2;
         collect_protection_info();
+        boot2 = get_boot2_support(&boot2_text);
 
         if (s_has_priiloader) {
             ui_draw_kv_color("Priiloader", UI_BGREEN, "Installed");
             ui_printf("   " UI_BCYAN "(i) " UI_WHITE "%s\n" UI_RESET, s_prii_ver);
-            protection_count++;
+        } else if (!s_prii_checked) {
+            ui_draw_kv_color("Priiloader", UI_BYELLOW, "Couldn't check");
         } else {
             ui_draw_kv_color("Priiloader", UI_BRED, "Not found");
         }
 
-        // late-revision Hollywood (0x21+) can't do BootMii as boot2 at all
-        if (hollywood_ver >= 0x21) {
-            ui_draw_kv_color("BootMii (boot2)", UI_BYELLOW, "Not compatible (Late HW revision)");
-        } else if (s_boot1_ok == 1) {
-            ui_draw_kv_color("BootMii (boot2)", UI_BGREEN, "Compatible (boot1a/b)");
-            protection_count++;
-        } else if (s_boot1_ok == 0) {
-            ui_draw_kv_color("BootMii (boot2)", UI_BYELLOW, "Not compatible (boot1c/d)");
-        } else if (s_boot1_ok == 2) {
-            ui_draw_kv_color("BootMii (boot2)", UI_BYELLOW, "Unknown boot1 revision");
-        } else {
-            // OTP read failed, guess from boot2 version as a fallback
-            bool probably_ok = (boot2_ret >= 0 && boot2_ver <= 4);
-            if (probably_ok) {
-                ui_draw_kv_color("BootMii (boot2)", UI_BGREEN, "Likely compatible (boot2 heuristic)");
-                protection_count++;
-            } else {
-                ui_draw_kv_color("BootMii (boot2)", UI_BYELLOW, "Probably not compatible");
-            }
-        }
+        ui_draw_kv_color("BootMii (boot2)", boot2 == BOOT2_YES ? UI_BGREEN : UI_BYELLOW,
+                         boot2_text);
 
-        if (s_has_bm_ios) {
+        if (s_has_bm_ios)
             ui_draw_kv_color("BootMii (IOS)", UI_BGREEN, "Installed");
-            protection_count++;
-        } else {
+        else
             ui_draw_kv_color("BootMii (IOS)", UI_BYELLOW, "Not found");
-        }
 
         ui_printf("\n");
-        if (protection_count >= 2)
-            ui_draw_ok("Brick protection: GOOD");
-        else if (protection_count == 1)
-            ui_draw_warn("Brick protection: PARTIAL - consider installing more");
-        else
-            ui_draw_err("Brick protection: NONE - please set up Priiloader ASAP");
+        switch (get_protection()) {
+            case PROTECT_GOOD:
+                ui_draw_ok("Brick protection: GOOD");
+                break;
+            case PROTECT_UNSURE:
+                ui_draw_warn("Brick protection: NOT SURE");
+                ui_draw_info("Hold RESET while turning the Wii on. If Priiloader opens,");
+                ui_draw_info("or BootMii shows up by itself, you're covered.");
+                ui_draw_info("If neither does, install Priiloader.");
+                break;
+            default:
+                ui_draw_err("Brick protection: NONE - install Priiloader");
+                break;
+        }
+        if (s_has_bm_ios && !s_has_priiloader)
+            ui_draw_info("BootMii as IOS can't help if the Wii Menu won't load.");
     }
 
     ui_printf("\n");
@@ -419,33 +470,26 @@ void get_system_info_report(char *buf, int bufsize) {
     ES_GetDeviceID(&device_id);
     collect_protection_info();
 
-    bool has_bm_boot2 = (s_boot1_ok == 1) ||
-                        (s_boot1_ok < 0 && boot2_ret >= 0 && boot2_ver <= 4);
-
     const char *boot2_str;
-    if (hollywood_ver >= 0x21)
-        boot2_str = "Not compatible (Late HW)";
-    else if (s_boot1_ok == 1)
-        boot2_str = "Compatible (boot1a/b)";
-    else if (s_boot1_ok == 0)
-        boot2_str = "Not compatible (boot1c/d)";
-    else if (s_boot1_ok == 2)
-        boot2_str = "Unknown boot1 revision";
-    else {
-        bool probably_ok = (boot2_ret >= 0 && boot2_ver <= 4);
-        boot2_str = probably_ok ? "Likely compatible" : "Likely not (boot2 v5+)";
-    }
+    get_boot2_support(&boot2_str);
 
     char prii_str[64];
     if (s_has_priiloader)
         snprintf(prii_str, sizeof(prii_str), "Installed (%s)", s_prii_ver);
+    else if (!s_prii_checked)
+        strcpy(prii_str, "Couldn't check");
     else
         strcpy(prii_str, "Not found");
 
+    Protection prot = get_protection();
     const char *rating =
-        (s_has_priiloader && (has_bm_boot2 || s_has_bm_ios)) ? "GOOD" :
-        (s_has_priiloader || s_has_bm_ios || has_bm_boot2)   ? "PARTIAL" :
-                                                                 "NONE";
+        (prot == PROTECT_GOOD)   ? "GOOD" :
+        (prot == PROTECT_UNSURE) ? "NOT SURE (needs Priiloader or BootMii in boot2)" :
+                                   "NONE";
+
+    char boot2_ver_str[16];
+    if (boot2_ret >= 0) snprintf(boot2_ver_str, sizeof(boot2_ver_str), "v%u", boot2_ver);
+    else                strcpy(boot2_ver_str, "Unknown");
 
     snprintf(buf, bufsize,
              "=== SYSTEM INFORMATION ===\n"
@@ -456,7 +500,7 @@ void get_system_info_report(char *buf, int bufsize) {
              "Progressive Scan:    %s\n"
              "Hollywood Revision:  0x%08X\n"
              "Device ID:           %u\n"
-             "Boot2 Version:       v%u\n"
+             "Boot2 Version:       %s\n"
              "Running IOS:         IOS%d (rev %d)\n"
              "MEM1 Arena Free:     %u KB\n"
              "MEM2 Arena Free:     %u KB\n"
@@ -469,7 +513,7 @@ void get_system_info_report(char *buf, int bufsize) {
              "\n",
              get_region_string(), get_video_mode_string(),
              get_language_string(), get_aspect_string(),
-             get_progressive_string(), hollywood_ver, device_id, boot2_ver,
+             get_progressive_string(), hollywood_ver, device_id, boot2_ver_str,
              ios_ver, ios_rev, mem1_size / 1024, mem2_size / 1024,
              prii_str, boot2_str,
              s_has_bm_ios ? "Installed" : "Not found",

@@ -29,6 +29,9 @@ static int  s_scroll_count = 0;
 static char s_scroll_cur[SCROLL_LINE_LEN];  // line currently being built
 static int  s_scroll_pos = 0;
 static bool s_scroll_active = false;
+static bool s_quiet = false;
+
+void ui_set_quiet(bool quiet) { s_quiet = quiet; }
 
 
 // intercept printf when the scroll buffer is active.
@@ -38,6 +41,8 @@ int ui_printf(const char *fmt, ...) {
     va_list args;
     char tmp[512];
     int len, i;
+
+    if (s_quiet) return 0;
 
     va_start(args, fmt);
     if (!s_scroll_active) {
@@ -300,6 +305,7 @@ void ui_wait_button(void) {
 // stack is 4KB which is more than enough
 
 static volatile bool  s_spin_active = false;
+static bool           s_spin_running = false;  // only one spinner thread at a time
 static lwp_t          s_spin_thread;
 static u8             s_spin_stack[4096] __attribute__((aligned(32)));
 static char           s_spin_msg[64] = "Working...";
@@ -311,13 +317,13 @@ static void *spin_thread_func(void *arg) {
     (void)arg;
 
     while (s_spin_active) {
-        printf("\r   " UI_BYELLOW "[%c]" UI_RESET " %s   ", frames[f & 3], s_spin_msg);
+        printf("\r   " UI_BYELLOW "[%c]" UI_RESET " %-48s", frames[f & 3], s_spin_msg);
         f++;
         for (i = 0; i < 6 && s_spin_active; i++)
             VIDEO_WaitVSync();
     }
     // wipe the spinner line when done
-    printf("\r                                                  \r");
+    printf("\r%56s\r", "");
     return NULL;
 }
 
@@ -328,12 +334,18 @@ void ui_spin_start(const char *msg) {
     } else {
         strncpy(s_spin_msg, "Working...", sizeof(s_spin_msg));
     }
+    // already spinning, the new message is enough. a second thread
+    // here would run on the same stack and trash the first one.
+    if (s_spin_running) return;
+
     s_spin_active = true;
-    LWP_CreateThread(&s_spin_thread, spin_thread_func, NULL,
-                     s_spin_stack, sizeof(s_spin_stack), 80);
+    s_spin_running = LWP_CreateThread(&s_spin_thread, spin_thread_func, NULL,
+                                      s_spin_stack, sizeof(s_spin_stack), 80) >= 0;
 }
 
 void ui_spin_stop(void) {
+    if (!s_spin_running) return;
     s_spin_active = false;
     LWP_JoinThread(s_spin_thread, NULL);
+    s_spin_running = false;
 }

@@ -15,12 +15,32 @@
 #define MAX_REPORT 8192
 
 
+// stubs Nintendo shipped to retire old IOS versions (see "IOS History" on
+// wiibrew). has to be exact versions: they're all multiples of 256, but so are
+// a few real ones like IOS17 v512, so there's no safe shortcut.
+static const struct { u8 slot; u16 revision; } nintendo_stubs[] = {
+    { 10,  768 }, { 11,  256 }, { 16,  512 }, { 20,  256 },
+    { 30, 2816 }, { 40, 3072 }, { 50, 5120 }, { 51, 4864 },
+    { 52, 5888 }, { 60, 6400 }, { 70, 6912 },
+};
+
 // revision 0 is always a stub, rev 65280 (0xFF00) is Nintendo's placeholder
 // revision used when they stub out an IOS slot intentionally
-static bool is_known_stub_revision(u32 revision) {
+static bool is_known_stub(u32 slot, u32 revision) {
+    unsigned int i;
     if (revision == 0)     return true;
     if (revision == 65280) return true; // 0xFF00, classic Nintendo stub marker
+    for (i = 0; i < sizeof(nintendo_stubs) / sizeof(nintendo_stubs[0]); i++) {
+        if (nintendo_stubs[i].slot == slot && nintendo_stubs[i].revision == revision)
+            return true;
+    }
     return false;
+}
+
+
+static int compare_titles(const void *a, const void *b) {
+    u64 x = *(const u64 *)a, y = *(const u64 *)b;
+    return (x > y) - (x < y);
 }
 
 
@@ -49,7 +69,7 @@ static const char *get_ios_description(u32 slot) {
         case 119:         return "Some games";
         case 222: case 223: return "cIOS slot";
         case 236:         return "cIOS installer slot";
-        case 249: case 250: return "cIOS d2x / Waninkoko";
+        case 248: case 249: case 250: return "cIOS d2x / Waninkoko";
         case 251:         return "cIOS slot";
         case 254:         return "BootMii IOS";
         default:          return "";
@@ -63,6 +83,23 @@ static char s_report[MAX_REPORT];
 static int  s_total_ios  = 0;
 static int  s_stub_count = 0;
 static int  s_cios_count = 0;
+static bool s_scan_done  = false;
+
+
+bool has_ios_check_run(void) { return s_scan_done; }
+
+
+// the slots USB loaders use. 222-223 are Hermes, 248-251 are d2x/Waninkoko
+static bool is_cios_slot(u32 slot) {
+    return (slot >= 222 && slot <= 223) || (slot >= 248 && slot <= 251);
+}
+
+
+static void scan_failed(const char *msg) {
+    ui_draw_err(msg);
+    snprintf(s_report, sizeof(s_report),
+             "=== IOS INSTALLATION SCAN ===\nScan failed: %s\n\n", msg);
+}
 
 
 void run_ios_check(void) {
@@ -78,13 +115,13 @@ void run_ios_check(void) {
     if (ret < 0 || title_count == 0) {
         char msg[64];
         snprintf(msg, sizeof(msg), "ES_GetNumTitles failed (error %d)", ret);
-        ui_draw_err(msg);
+        scan_failed(msg);
         return;
     }
 
     u64 *title_list = (u64 *)memalign(32, title_count * sizeof(u64));
     if (!title_list) {
-        ui_draw_err("Out of memory - can't allocate title list");
+        scan_failed("Out of memory - can't allocate title list");
         return;
     }
 
@@ -92,10 +129,13 @@ void run_ios_check(void) {
     if (ret < 0) {
         char msg[64];
         snprintf(msg, sizeof(msg), "ES_GetTitles failed (error %d)", ret);
-        ui_draw_err(msg);
+        scan_failed(msg);
         free(title_list);
         return;
     }
+
+    // the Wii returns these in install order
+    qsort(title_list, title_count, sizeof(u64), compare_titles);
 
     ui_printf(UI_BCYAN "   %-8s %-12s %-10s %s\n" UI_RESET, "IOS", "Revision", "Status", "Notes");
     ui_printf(UI_WHITE "   -------- ------------ ---------- --------------------------\n" UI_RESET);
@@ -135,7 +175,7 @@ void run_ios_check(void) {
                 if (ret >= 0) {
                     tmd *t = SIGNATURE_PAYLOAD(tbuf);
                     revision = t->title_version;
-                    if (t->num_contents == 0 || is_known_stub_revision(revision))
+                    if (t->num_contents == 0 || is_known_stub(lower, revision))
                         is_stub = true;
                 }
                 free(tbuf);
@@ -149,7 +189,7 @@ void run_ios_check(void) {
             status = "STUB";
             color  = UI_BYELLOW;
             s_stub_count++;
-        } else if ((lower >= 222 && lower <= 223) || (lower >= 249 && lower <= 251)) {
+        } else if (is_cios_slot(lower)) {
             status = "cIOS";
             color  = UI_BCYAN;
             s_cios_count++;
@@ -208,6 +248,7 @@ void run_ios_check(void) {
 
     ui_printf("\n");
     ui_draw_ok("IOS scan complete");
+    s_scan_done = true;
 }
 
 

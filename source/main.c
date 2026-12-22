@@ -100,6 +100,17 @@ static void run_subscreen(const char *title, void (*func)(void)) {
 }
 
 
+// the report asks questions and shows its own progress,
+// so it can't have a spinner drawing over it
+static void run_report_screen(void) {
+    ui_clear();
+    ui_draw_banner();
+    ui_scroll_begin();
+    run_report_generator();
+    ui_scroll_view("Generate Full Report");
+}
+
+
 int main(int argc, char **argv) {
     int selected = 0;
     bool running = true;
@@ -143,7 +154,7 @@ int main(int argc, char **argv) {
                     case 3: run_subscreen("Storage Speed Test",    run_storage_test);     break;
                     case 4: run_subscreen("Controller Diagnostics",run_controller_test);  break;
                     case 5: run_subscreen("Network Connectivity",  run_network_test);     break;
-                    case 6: run_subscreen("Generate Full Report",  run_report_generator); break;
+                    case 6: run_report_screen(); break;
                     case 7:
                         exit_to_hbc = true;
                         running = false;

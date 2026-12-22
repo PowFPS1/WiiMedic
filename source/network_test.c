@@ -43,6 +43,7 @@ static bool s_ip_ok        = false;
 static char s_ip_str[32]   = "N/A";
 static bool s_test_done    = false;
 static bool s_wdinfo_valid = false;
+static int  s_ap_count     = 0;
 
 // these buffers go to IOS over IPC so they need to be 32-byte aligned.
 // the guard buffers on either side are there to catch any overruns.
@@ -148,6 +149,8 @@ static u16 bss_entry_len(BSSDescriptor *bss) {
 
 
 // parses the scan results buffer and prints each AP.
+// names and BSSIDs must never go in the report. people post it online, and a
+// BSSID can be looked up to find where someone lives. same for the Wii's MAC.
 // the buffer format varies by IOS version which is delightful.
 // we try the "2-byte count then descriptors" format first, fall back to
 // walking by bss->length if that turns up nothing.
@@ -195,14 +198,13 @@ static int parse_and_display_aps(int *rpos_ptr, u8 *buf, s32 scan_ret) {
                     continue;
                 }
 
-                char ssid[33], bssid_str[20], line[128];
+                char ssid[33], line[128];
                 memset(ssid, 0, sizeof(ssid));
                 if (bss->SSIDLength > 0 && bss->SSIDLength <= 32)
                     memcpy(ssid, bss->SSID, bss->SSIDLength);
                 else
                     strcpy(ssid, "(Hidden)");
 
-                mac_to_str(bss->BSSID, bssid_str, sizeof(bssid_str));
                 u8 sig = WD_GetRadioLevel(bss);
 
                 snprintf(line, sizeof(line), "%-24s Ch:%-2d  Sig:%s  %s",
@@ -213,8 +215,8 @@ static int parse_and_display_aps(int *rpos_ptr, u8 *buf, s32 scan_ret) {
                 else ui_draw_err(line);
 
                 rpos += snprintf(s_report + rpos, sizeof(s_report) - rpos,
-                                 "  %s  BSSID:%s  Ch:%d  Signal:%s  %s\n",
-                                 ssid, bssid_str, bss->channel, signal_str(sig), security_str(bss));
+                                 "  Ch:%d  Signal:%s  %s\n",
+                                 bss->channel, signal_str(sig), security_str(bss));
                 count++;
                 ptr += entry_len;
             }
@@ -243,12 +245,11 @@ static int parse_and_display_aps(int *rpos_ptr, u8 *buf, s32 scan_ret) {
                 continue;
             }
 
-            char ssid[33], bssid_str[20], line[128];
+            char ssid[33], line[128];
             memset(ssid, 0, sizeof(ssid));
             if (bss->SSIDLength > 0) memcpy(ssid, bss->SSID, bss->SSIDLength);
             else strcpy(ssid, "(Hidden)");
 
-            mac_to_str(bss->BSSID, bssid_str, sizeof(bssid_str));
             u8 sig = WD_GetRadioLevel(bss);
 
             snprintf(line, sizeof(line), "%-24s Ch:%-2d  Sig:%s  %s",
@@ -259,8 +260,8 @@ static int parse_and_display_aps(int *rpos_ptr, u8 *buf, s32 scan_ret) {
             else ui_draw_err(line);
 
             rpos += snprintf(s_report + rpos, sizeof(s_report) - rpos,
-                             "  %s  BSSID:%s  Ch:%d  Signal:%s  %s\n",
-                             ssid, bssid_str, bss->channel, signal_str(sig), security_str(bss));
+                             "  Ch:%d  Signal:%s  %s\n",
+                             bss->channel, signal_str(sig), security_str(bss));
             count++;
             ptr += entry_len;
         }
@@ -273,6 +274,8 @@ static int parse_and_display_aps(int *rpos_ptr, u8 *buf, s32 scan_ret) {
         char tmp[64];
         snprintf(tmp, sizeof(tmp), "Found %d access point(s)", count);
         ui_draw_ok(tmp);
+        rpos += snprintf(s_report + rpos, sizeof(s_report) - rpos,
+                         "  %d found. Names are left out so this is safe to share.\n", count);
     }
 
     *rpos_ptr = rpos;
@@ -342,6 +345,59 @@ static s32 do_net_init(void) {
 }
 
 
+// WD_GetInfo in libogc ignores the error from IOS and says it worked either
+// way, so a failed read looks like random card info. this asks IOS directly.
+// WD_Init has to be closed first.
+static s32 read_card_info(u8 mode, WDInfo *info) {
+    static char path[] __attribute__((aligned(32))) = "/dev/net/wd/command";
+    static ioctlv vec __attribute__((aligned(32)));
+
+    memset(info, 0, sizeof(*info));
+    s32 lock = NCD_LockWirelessDriver();
+    s32 ret  = IOS_Open(path, 0x10000 | mode);
+    if (ret >= 0) {
+        s32 fd = ret;
+        s_wd_ok = true;
+        wait_frames(30);
+        vec.data = info;
+        vec.len  = sizeof(*info);
+        ret = IOS_Ioctlv(fd, IOCTLV_WD_GET_INFO, 0, 1, &vec);
+        IOS_Close(fd);
+    }
+    NCD_UnlockWirelessDriver(lock);
+    return ret;
+}
+
+
+// channel n is bit n in the mask
+static bool channel_enabled(const WDInfo *info, int ch) {
+    return (info->EnableChannelsMask >> ch) & 1;
+}
+
+
+// does this look like it came from a real card? the channel it's on has to be
+// one it's allowed to use, which random data almost never gets right
+static bool card_info_ok(const WDInfo *info) {
+    static const u8 zero[6] = { 0 };
+    if (memcmp(info->MAC, zero, 6) == 0) return false;
+    if (info->MAC[0] & 1) return false;  // never set on a real card's address
+    if (info->channel < 1 || info->channel > 14) return false;
+    return channel_enabled(info, info->channel);
+}
+
+
+// true if the firmware version is normal text. it can be blank or garbage
+static bool firmware_ok(const WDInfo *info) {
+    int i;
+    for (i = 0; i < (int)sizeof(info->version); i++) {
+        u8 c = info->version[i];
+        if (c == 0) return i > 0;
+        if (c < 0x20 || c > 0x7E) return false;
+    }
+    return false;
+}
+
+
 void run_network_test(void) {
     int rpos = 0;
     s32 last_err = 0;
@@ -350,6 +406,7 @@ void run_network_test(void) {
     memset(&s_wdinfo, 0, sizeof(s_wdinfo));
     memset(s_scan_buf, 0, sizeof(s_scan_buf));
     s_wifi_ok = s_ip_ok = s_wd_ok = s_wdinfo_valid = false;
+    s_ap_count = 0;
     strcpy(s_ip_str, "N/A");
 
     // write the header with placeholder values that we'll patch in later
@@ -414,99 +471,72 @@ void run_network_test(void) {
     {
         char mac_str[32];
         char chan_buf[256];
-        bool wd_ready = false;
+        s32  info_ret;
 
-        // try mode 0 first (normal), fall back to AOSSAPScan if that fails
-        if (WD_Init(0) == 0)          wd_ready = true;
-        if (!wd_ready && WD_Init(AOSSAPScan) == 0) wd_ready = true;
+        // scan mode is what libogc reads this in, mode 0 is the fallback
+        info_ret = read_card_info(AOSSAPScan, &s_wdinfo);
+        s_wdinfo_valid = info_ret >= 0 && card_info_ok(&s_wdinfo);
+        if (!s_wdinfo_valid) {
+            wait_frames(30);
+            info_ret = read_card_info(0, &s_wdinfo);
+            s_wdinfo_valid = info_ret >= 0 && card_info_ok(&s_wdinfo);
+        }
 
-        if (!wd_ready) {
-            ui_draw_err("WiFi driver init failed (WD_Init returned error)");
+        if (!s_wd_ok) {
+            ui_draw_err("WiFi driver init failed");
             rpos += snprintf(s_report + rpos, sizeof(s_report) - rpos,
                              "WiFi Driver: FAILED\n");
         } else {
-            s_wd_ok = true;
-            wait_frames(30);
-
-            // grab card info
-            memset(&s_wdinfo, 0, sizeof(s_wdinfo));
-            if (WD_GetInfo(&s_wdinfo) == 0) {
+            if (s_wdinfo_valid) {
                 int ci, ch_pos = 0;
-                bool mac_ok = false;
-                int i;
+                bool has_firmware = firmware_ok(&s_wdinfo);
+                char value[8];
 
-                for (i = 0; i < 6; i++) {
-                    if (s_wdinfo.MAC[i] != 0 && s_wdinfo.MAC[i] != 0xFF) {
-                        mac_ok = true; break;
-                    }
+                mac_to_str(s_wdinfo.MAC, mac_str, sizeof(mac_str));
+                ui_draw_kv("MAC Address", mac_str);
+                if (has_firmware) ui_draw_kv("Firmware", (const char *)s_wdinfo.version);
+
+                u8 c0 = s_wdinfo.CountryCode[0], c1 = s_wdinfo.CountryCode[1];
+                if (c0 >= 'A' && c0 <= 'Z' && c1 >= 'A' && c1 <= 'Z') {
+                    snprintf(value, sizeof(value), "%c%c", c0, c1);
+                    ui_draw_kv("Country Code", value);
                 }
 
-                if (mac_ok && s_wdinfo.channel >= 1 && s_wdinfo.channel <= 14) {
-                    s_wdinfo_valid = true;
-                    mac_to_str(s_wdinfo.MAC, mac_str, sizeof(mac_str));
-                    ui_draw_kv("MAC Address", mac_str);
+                snprintf(value, sizeof(value), "%d", s_wdinfo.channel);
+                ui_draw_kv("Current Channel", value);
 
-                    // sanitize the firmware version string - IOS sometimes
-                    // packs garbage bytes in here and it corrupts the display
-                    s_wdinfo.version[sizeof(s_wdinfo.version) - 1] = '\0';
-                    for (ci = 0; ci < (int)sizeof(s_wdinfo.version); ci++) {
-                        u8 c = s_wdinfo.version[ci];
-                        if (c == 0) break;
-                        if (c < 0x20 || c > 0x7E) s_wdinfo.version[ci] = '?';
-                    }
-                    ui_draw_kv("Firmware", (const char *)s_wdinfo.version);
-
-                    {
-                        char cc[8];
-                        u8 c0 = s_wdinfo.CountryCode[0], c1 = s_wdinfo.CountryCode[1];
-                        if (c0 >= 0x20 && c0 <= 0x7E && c1 >= 0x20 && c1 <= 0x7E)
-                            snprintf(cc, sizeof(cc), "%c%c", c0, c1);
-                        else
-                            snprintf(cc, sizeof(cc), "??");
-                        ui_draw_kv("Country Code", cc);
-                    }
-
-                    {
-                        char ch_str[8];
-                        snprintf(ch_str, sizeof(ch_str), "%d", s_wdinfo.channel);
-                        ui_draw_kv("Current Channel", ch_str);
-                    }
-
-                    chan_buf[0] = '\0';
-                    for (ci = 1; ci <= 14; ci++) {
-                        if (s_wdinfo.EnableChannelsMask & (1 << (ci - 1))) {
-                            if (ch_pos > 0)
-                                ch_pos += snprintf(chan_buf + ch_pos, sizeof(chan_buf) - ch_pos, ", ");
-                            ch_pos += snprintf(chan_buf + ch_pos, sizeof(chan_buf) - ch_pos, "%d", ci);
-                        }
-                    }
-                    if (ch_pos > 0) ui_draw_kv("Enabled Channels", chan_buf);
-
-                    ui_draw_ok("Card info read successfully");
-
-                    rpos += snprintf(s_report + rpos, sizeof(s_report) - rpos,
-                                     "MAC Address:         %s\n"
-                                     "Firmware:            %s\n"
-                                     "Current Channel:     %d\n"
-                                     "Enabled Channels:    %s\n",
-                                     mac_str, (const char *)s_wdinfo.version,
-                                     s_wdinfo.channel, chan_buf);
-                } else {
-                    ui_draw_warn("Card info came back invalid (bad MAC or channel)");
-                    rpos += snprintf(s_report + rpos, sizeof(s_report) - rpos,
-                                     "WiFi Card Info: INVALID\n");
+                chan_buf[0] = '\0';
+                for (ci = 1; ci <= 14; ci++) {
+                    if (!channel_enabled(&s_wdinfo, ci)) continue;
+                    ch_pos += snprintf(chan_buf + ch_pos, sizeof(chan_buf) - ch_pos,
+                                       ch_pos ? ", %d" : "%d", ci);
                 }
-            } else {
-                ui_draw_err("WD_GetInfo failed");
+                ui_draw_kv("Enabled Channels", chan_buf);
+                ui_draw_ok("Card info read successfully");
+
+                if (has_firmware)
+                    rpos += snprintf(s_report + rpos, sizeof(s_report) - rpos,
+                                     "Firmware:            %s\n", (const char *)s_wdinfo.version);
                 rpos += snprintf(s_report + rpos, sizeof(s_report) - rpos,
-                                 "WiFi Card Info: FAILED\n");
+                                 "Current Channel:     %d\n"
+                                 "Enabled Channels:    %s\n",
+                                 s_wdinfo.channel, chan_buf);
+            } else if (info_ret < 0) {
+                char msg[80];
+                snprintf(msg, sizeof(msg), "Couldn't read the card info (error %d)", (int)info_ret);
+                ui_draw_warn(msg);
+                rpos += snprintf(s_report + rpos, sizeof(s_report) - rpos,
+                                 "WiFi Card Info: Couldn't be read (error %d)\n", (int)info_ret);
+            } else {
+                ui_draw_warn("The card info didn't make sense, so it's not shown");
+                rpos += snprintf(s_report + rpos, sizeof(s_report) - rpos,
+                                 "WiFi Card Info: Didn't make sense, left out\n");
             }
 
             // AP scan - some IOS versions specifically need AOSSAPScan mode for this
             ui_draw_section("Nearby Access Points");
             ui_draw_info("Scanning...");
 
-            WD_Deinit();
             wait_frames(30);
             WD_Init(AOSSAPScan);
 
@@ -525,7 +555,7 @@ void run_network_test(void) {
                     scan_ret = WD_ScanOnce(&sp, s_scan_buf, sizeof(s_scan_buf));
                 }
 
-                parse_and_display_aps(&rpos, s_scan_buf, scan_ret);
+                s_ap_count = parse_and_display_aps(&rpos, s_scan_buf, scan_ret);
             }
 
             // release the driver so net_init can use the hardware again
@@ -581,6 +611,19 @@ void run_network_test(void) {
                              "  (error -116 = connection timed out)\n");
     }
 
+    // the driver can start fine even when the module itself is dead, so only
+    // call it working if it actually did something
+    bool module_ok = s_wifi_ok || s_wdinfo_valid || s_ap_count > 0;
+    if (s_wd_ok && !module_ok) {
+        ui_draw_section("WiFi Module");
+        ui_draw_err("The WiFi module isn't responding properly");
+        ui_draw_info("It gave no valid card info and found no networks.");
+        ui_draw_info("It may be loose or broken.");
+        rpos += snprintf(s_report + rpos, sizeof(s_report) - rpos,
+                         "The WiFi module gave no valid card info and found no networks.\n"
+                         "It may be loose or broken.\n");
+    }
+
     ui_draw_section("WiFi Notes");
     ui_draw_info("Wii supports 802.11b/g on 2.4GHz only - no 5GHz, no 6GHz");
     ui_draw_info("WPA2-PSK (AES) is the way to go for security");
@@ -592,7 +635,7 @@ void run_network_test(void) {
         char *p = strstr(s_report, "Searching...   ");
         if (p) {
             char tmp[16];
-            snprintf(tmp, sizeof(tmp), "%-14s", s_wd_ok ? "Working" : "Failed");
+            snprintf(tmp, sizeof(tmp), "%-14s", !s_wd_ok ? "Failed" : module_ok ? "Working" : "Not responding");
             memcpy(p, tmp, 14);
 
             p = strstr(p + 14, "Searching...   ");

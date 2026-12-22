@@ -8,7 +8,7 @@
 // Run the controller diagnostic test
 void run_controller_test(void);
 
-// Quick scan - just count connected controllers (no UI output)
+// Quick scan for the report (no UI output)
 void scan_controllers_quick(void);
 
 // Get controller test report as string

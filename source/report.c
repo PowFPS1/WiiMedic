@@ -120,6 +120,13 @@ static int ask_what_to_do(const char *path, long size) {
 }
 
 
+static void run_quietly(void (*module)(void)) {
+    ui_set_quiet(true);
+    module();
+    ui_set_quiet(false);
+}
+
+
 void run_report_generator(void) {
     // static so we don't blow the stack - 8KB on the stack is a bad idea
     static char section[8192];
@@ -130,6 +137,7 @@ void run_report_generator(void) {
 
     ui_draw_info("This runs all diagnostic modules and saves results to SD/USB.");
     ui_draw_info("If you already ran a module, we'll use those results.");
+    ui_draw_info("Anything you haven't run yet gets run now.");
     ui_printf("\n");
 
     save_path[0] = '\0';
@@ -218,101 +226,60 @@ void run_report_generator(void) {
         "Post this file when asking for help on forums or Reddit.\n"
         "----------------------------------------------------------\n\n");
 
-    // [1/6] system info
-    // does ISFS reads which can stall for a couple seconds, hence the spinner
-    ui_printf(UI_BCYAN "   [1/6]" UI_WHITE " System information...\n" UI_RESET);
-    ui_spin_start("Gathering system info...");
-    memset(section, 0, sizeof(section));
+    // the modules draw to the screen as they go. that's hidden here, since all
+    // of them together would fill the scroll buffer and hide the result.
+    // the report itself comes from the get_*_report functions.
+    ui_spin_start("[1/6] System information...");
     get_system_info_report(section, sizeof(section));
-    ui_spin_stop();
     report_write(fp, "%s", section);
-    ui_draw_ok("Done.");
 
-    // [2/6] NAND health
-    ui_printf(UI_BCYAN "   [2/6]" UI_WHITE " NAND health...\n" UI_RESET);
-    if (!has_nand_health_run()) {
-        run_nand_health();
-    } else {
-        ui_printf("   " UI_WHITE "(using cached results)\n" UI_RESET);
-    }
-    memset(section, 0, sizeof(section));
+    ui_spin_start("[2/6] NAND health...");
+    if (!has_nand_health_run()) run_quietly(run_nand_health);
     get_nand_health_report(section, sizeof(section));
     report_write(fp, "%s", section);
-    ui_draw_ok("Done.");
 
-    // [3/6] IOS scan
-    ui_printf(UI_BCYAN "   [3/6]" UI_WHITE " IOS installations...\n" UI_RESET);
-    memset(section, 0, sizeof(section));
+    ui_spin_start("[3/6] IOS installations...");
+    if (!has_ios_check_run()) run_quietly(run_ios_check);
     get_ios_check_report(section, sizeof(section));
-    if (strlen(section) > 0) {
-        report_write(fp, "%s", section);
-    } else {
-        report_write(fp,
-            "=== IOS INSTALLATION SCAN ===\n"
-            "Not run yet. Go to the main menu and run IOS Scan first for full data.\n\n");
-    }
-    ui_draw_ok("Done.");
+    report_write(fp, "%s", section);
 
-    // [4/6] storage
-    ui_printf(UI_BCYAN "   [4/6]" UI_WHITE " Storage devices...\n" UI_RESET);
-    memset(section, 0, sizeof(section));
+    ui_spin_start("[4/6] Storage speed...");
+    if (!has_storage_test_run()) run_quietly(run_storage_test);
     get_storage_test_report(section, sizeof(section));
-    if (strlen(section) > 0) {
-        report_write(fp, "%s", section);
-    } else {
-        report_write(fp,
-            "=== STORAGE TEST ===\n"
-            "Not run yet. Run Storage Test from main menu for full data.\n\n");
-    }
-    ui_draw_ok("Done.");
+    report_write(fp, "%s", section);
 
-    // [5/6] controllers
-    // has a ~30-frame BT warmup that looks frozen without a spinner
-    ui_printf(UI_BCYAN "   [5/6]" UI_WHITE " Controllers...\n" UI_RESET);
-    ui_spin_start("Scanning controllers...");
+    ui_spin_start("[5/6] Controllers...");
     scan_controllers_quick();
-    ui_spin_stop();
-    memset(section, 0, sizeof(section));
     get_controller_test_report(section, sizeof(section));
     report_write(fp, "%s", section);
-    ui_draw_ok("Done.");
 
-    // [6/6] network
-    // if already tested we skip re-running it - network test is slow
-    if (has_network_test_run()) {
-        ui_printf(UI_BCYAN "   [6/6]" UI_WHITE " Network (cached)...\n" UI_RESET);
-    } else {
-        ui_printf(UI_BCYAN "   [6/6]" UI_WHITE " Network...\n" UI_RESET);
+    ui_spin_start("[6/6] Network (this one is slow)...");
+    if (!has_network_test_run()) {
         // let IOS breathe after the NAND/IOS reads before hitting the WiFi stack
+        int i;
         net_deinit();
-        {
-            int i;
-            for (i = 0; i < 60; i++) VIDEO_WaitVSync();
-        }
-        run_network_test();
+        for (i = 0; i < 60; i++) VIDEO_WaitVSync();
+        run_quietly(run_network_test);
     }
-    memset(section, 0, sizeof(section));
     get_network_test_report(section, sizeof(section));
-    if (strlen(section) > 0) {
-        report_write(fp, "%s", section);
-    } else {
-        report_write(fp,
-            "=== NETWORK TEST ===\n"
-            "Not run yet. Run Network Test from main menu for full data.\n\n");
-    }
-    ui_draw_ok("Done.");
+    report_write(fp, "%s", section);
+    ui_spin_stop();
 
     report_write(fp,
         "----------------------------------------------------------\n"
         "END OF WIIMEDIC DIAGNOSTIC REPORT\n"
-        "For best results, run each module individually first,\n"
-        "then regenerate this report to capture everything.\n"
         "----------------------------------------------------------\n");
 
     long file_size = ftell(fp);
-    fclose(fp);
+    bool write_failed = ferror(fp) != 0;
+    if (fclose(fp) != 0) write_failed = true;
 
     ui_printf("\n");
+    if (write_failed) {
+        ui_draw_err("The report didn't save properly.");
+        ui_draw_warn("The card may be full or failing. Try another one.");
+        return;
+    }
     ui_draw_ok("Report saved!");
 
     char pathmsg[192];

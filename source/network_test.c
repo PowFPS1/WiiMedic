@@ -19,6 +19,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "findings.h"
 #include "network_test.h"
 #include "ui_common.h"
 
@@ -44,6 +45,9 @@ static char s_ip_str[32]   = "N/A";
 static bool s_test_done    = false;
 static bool s_wdinfo_valid = false;
 static int  s_ap_count     = 0;
+static bool s_online       = false;  // got through to the internet
+static bool s_module_ok    = false;
+static s32  s_last_err     = 0;
 
 // these buffers go to IOS over IPC so they need to be 32-byte aligned.
 // the guard buffers on either side are there to catch any overruns.
@@ -325,7 +329,8 @@ static bool run_connectivity(void) {
         ui_draw_warn("Check your router or ISP");
     }
 
-    return dns_ok || http_ok;
+    s_online = dns_ok || http_ok;
+    return s_online;
 }
 
 
@@ -406,6 +411,7 @@ void run_network_test(void) {
     memset(&s_wdinfo, 0, sizeof(s_wdinfo));
     memset(s_scan_buf, 0, sizeof(s_scan_buf));
     s_wifi_ok = s_ip_ok = s_wd_ok = s_wdinfo_valid = false;
+    s_online = s_module_ok = false;
     s_ap_count = 0;
     strcpy(s_ip_str, "N/A");
 
@@ -465,7 +471,6 @@ void run_network_test(void) {
 
     wait_frames(60);
     ui_draw_section("WiFi Card Info");
-    ui_draw_info("Reading card info and scanning for APs...");
     ui_printf("\n");
 
     {
@@ -512,7 +517,6 @@ void run_network_test(void) {
                                        ch_pos ? ", %d" : "%d", ci);
                 }
                 ui_draw_kv("Enabled Channels", chan_buf);
-                ui_draw_ok("Card info read successfully");
 
                 if (has_firmware)
                     rpos += snprintf(s_report + rpos, sizeof(s_report) - rpos,
@@ -535,7 +539,6 @@ void run_network_test(void) {
 
             // AP scan - some IOS versions specifically need AOSSAPScan mode for this
             ui_draw_section("Nearby Access Points");
-            ui_draw_info("Scanning...");
 
             wait_frames(30);
             WD_Init(AOSSAPScan);
@@ -614,6 +617,8 @@ void run_network_test(void) {
     // the driver can start fine even when the module itself is dead, so only
     // call it working if it actually did something
     bool module_ok = s_wifi_ok || s_wdinfo_valid || s_ap_count > 0;
+    s_module_ok = module_ok;
+    s_last_err  = last_err;
     if (s_wd_ok && !module_ok) {
         ui_draw_section("WiFi Module");
         ui_draw_err("The WiFi module isn't responding properly");
@@ -649,7 +654,6 @@ void run_network_test(void) {
     rpos += snprintf(s_report + rpos, sizeof(s_report) - rpos, "\n");
 
     ui_printf("\n");
-    ui_draw_ok("Network test complete");
     s_test_done = true;
 }
 
@@ -657,4 +661,18 @@ void run_network_test(void) {
 void get_network_test_report(char *buf, int bufsize) {
     strncpy(buf, s_report, bufsize - 1);
     buf[bufsize - 1] = '\0';
+}
+
+
+void get_network_finding(Finding *f) {
+    if (s_online)
+        set_finding(f, FIND_OK, "Internet works", "");
+    else if (s_wifi_ok)
+        set_finding(f, FIND_WARN, "WiFi connects, but there's no internet", "Check your router.");
+    else if (!s_wd_ok || !s_module_ok)
+        set_finding(f, FIND_BAD, "The WiFi module isn't responding", "It may be loose or broken.");
+    else if (s_last_err == -116)
+        set_finding(f, FIND_WARN, "WiFi timed out", "The Wii needs a 2.4 GHz network with WPA2.");
+    else
+        set_finding(f, FIND_WARN, "Not connected to the internet", "Set it up in Wii Settings, under Internet.");
 }

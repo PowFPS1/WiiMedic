@@ -12,6 +12,7 @@
 #include <string.h>
 #include <unistd.h>
 
+#include "findings.h"
 #include "system_info.h"
 #include "ui_common.h"
 
@@ -417,7 +418,7 @@ void run_system_info(void) {
 
         if (s_has_priiloader) {
             ui_draw_kv_color("Priiloader", UI_BGREEN, "Installed");
-            ui_printf("   " UI_BCYAN "(i) " UI_WHITE "%s\n" UI_RESET, s_prii_ver);
+            ui_draw_kv("Priiloader version", s_prii_ver);
         } else if (!s_prii_checked) {
             ui_draw_kv_color("Priiloader", UI_BYELLOW, "Couldn't check");
         } else {
@@ -452,7 +453,6 @@ void run_system_info(void) {
     }
 
     ui_printf("\n");
-    ui_draw_ok("Done.");
 }
 
 
@@ -518,4 +518,22 @@ void get_system_info_report(char *buf, int bufsize) {
              prii_str, boot2_str,
              s_has_bm_ios ? "Installed" : "Not found",
              rating);
+}
+
+
+void get_system_finding(Finding *f) {
+    collect_protection_info();
+    switch (get_protection()) {
+        case PROTECT_GOOD:
+            set_finding(f, FIND_OK, "Protected by Priiloader", "");
+            break;
+        case PROTECT_UNSURE:
+            set_finding(f, FIND_WARN, "Couldn't check for Priiloader",
+                        "Hold Reset while turning the Wii on to see if it opens.");
+            break;
+        default:
+            set_finding(f, FIND_BAD, "Priiloader is not installed",
+                        "If the Wii Menu breaks, you may not get back in.");
+            break;
+    }
 }

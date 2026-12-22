@@ -17,6 +17,7 @@
 #include <sys/stat.h>
 #include <time.h>
 
+#include "findings.h"
 #include "storage_test.h"
 #include "ui_common.h"
 
@@ -174,10 +175,8 @@ static BenchResult run_benchmark(const char *name, const char *base) {
     for (i = 0; i < BLOCK_SIZE; i++)
         data[i] = (u8)(i & 0xFF);
 
-    ui_printf("   " UI_WHITE "Write test...\n" UI_RESET);
     res.error = measure(testfile, data, true, &write_kbs);
     if (!res.error) {
-        ui_printf("   " UI_WHITE "Read test...\n" UI_RESET);
         res.error = measure(testfile, data, false, &read_kbs);
     }
     remove(testfile);
@@ -217,6 +216,10 @@ static BenchResult run_benchmark(const char *name, const char *base) {
 }
 
 
+static bool s_has_sd, s_has_usb;
+static BenchResult s_sd, s_usb;
+
+
 static int report_result(int rpos, const char *name, BenchResult res) {
     if (res.error)
         return rpos + snprintf(s_report + rpos, sizeof(s_report) - rpos,
@@ -237,11 +240,15 @@ void run_storage_test(void) {
     sd_ok  = device_is_accessible("sd:/");
     usb_ok = device_is_accessible("usb:/");
 
+    s_has_sd  = sd_ok;
+    s_has_usb = usb_ok;
+
     ui_draw_section("SD Card");
 
     if (sd_ok) {
         show_device_info("SD Card", "sd:/");
-        rpos = report_result(rpos, "SD Card", run_benchmark("SD Card", "sd:"));
+        s_sd = run_benchmark("SD Card", "sd:");
+        rpos = report_result(rpos, "SD Card", s_sd);
     } else {
         ui_draw_warn("SD Card not found");
         ui_draw_info("Insert an SD card and re-run");
@@ -253,9 +260,10 @@ void run_storage_test(void) {
 
     if (usb_ok) {
         show_device_info("USB Drive", "usb:/");
-        rpos = report_result(rpos, "USB Drive", run_benchmark("USB Drive", "usb:"));
+        s_usb = run_benchmark("USB Drive", "usb:");
+        rpos = report_result(rpos, "USB Drive", s_usb);
     } else {
-        ui_printf("   " UI_WHITE "No USB drive detected (that's fine if you don't have one)\n" UI_RESET);
+        ui_draw_info("No USB drive detected (that's fine if you don't have one)");
         ui_draw_info("USB must go in the port closest to the edge of the Wii");
         rpos += snprintf(s_report + rpos, sizeof(s_report) - rpos,
                          "USB: Not present\n");
@@ -271,7 +279,6 @@ void run_storage_test(void) {
     rpos += snprintf(s_report + rpos, sizeof(s_report) - rpos, "\n");
 
     ui_printf("\n");
-    ui_draw_ok("Storage test complete");
     // with nothing plugged in there's nothing worth keeping, so check again next time
     s_test_done = sd_ok || usb_ok;
 }
@@ -280,4 +287,31 @@ void run_storage_test(void) {
 void get_storage_test_report(char *buf, int bufsize) {
     strncpy(buf, s_report, bufsize - 1);
     buf[bufsize - 1] = '\0';
+}
+
+
+static bool is_slow(BenchResult r) {
+    return r.write_kbs <= SPEED_OK_KB || r.read_kbs <= SPEED_OK_KB;
+}
+
+void get_storage_finding(Finding *f) {
+    bool sd_bad   = s_has_sd  && s_sd.error;
+    bool usb_bad  = s_has_usb && s_usb.error;
+    bool sd_slow  = s_has_sd  && is_slow(s_sd);
+    bool usb_slow = s_has_usb && is_slow(s_usb);
+
+    if (sd_bad || usb_bad)
+        set_finding(f, FIND_BAD, sd_bad ? "Your SD card failed the test" : "Your USB drive failed the test",
+                    "It may be full, locked or dying. Back it up.");
+    else if (sd_slow && usb_slow)
+        set_finding(f, FIND_WARN, "Your SD card and USB drive are slow", "Games and apps can take longer to load.");
+    else if (sd_slow || usb_slow)
+        set_finding(f, FIND_WARN, sd_slow ? "Your SD card is slow" : "Your USB drive is slow",
+                    "Games and apps can take longer to load.");
+    else if (s_has_sd && s_has_usb)
+        set_finding(f, FIND_OK, "SD and USB work well", "");
+    else if (s_has_sd || s_has_usb)
+        set_finding(f, FIND_OK, s_has_sd ? "SD card works well" : "USB drive works well", "");
+    else
+        set_finding(f, FIND_NOTE, "No SD card or USB drive", "");
 }

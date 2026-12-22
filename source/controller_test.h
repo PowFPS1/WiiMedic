@@ -5,8 +5,10 @@
 #ifndef CONTROLLER_TEST_H
 #define CONTROLLER_TEST_H
 
-// Run the controller diagnostic test
-void run_controller_test(void);
+#include <gccore.h>
+
+// Battery level as bars, 0-4
+unsigned battery_raw_to_bars(u8 raw);
 
 // Quick scan for the report (no UI output)
 void scan_controllers_quick(void);

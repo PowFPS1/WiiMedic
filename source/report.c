@@ -1,7 +1,7 @@
 // report.c
-// runs all the diagnostic modules and saves everything to a text file on SD or USB.
-// if a module has already been run from the main menu, we use the cached results
-// instead of running it again. saves time and avoids hammering the NAND twice.
+// runs every check, saves the results to a text file on SD or USB, and keeps
+// each check's conclusion for the results page. the checks still run if
+// there's nowhere to save.
 
 #include <fat.h>
 #include <gccore.h>
@@ -18,6 +18,7 @@
 #include <wiiuse/wpad.h>
 
 #include "controller_test.h"
+#include "findings.h"
 #include "ios_check.h"
 #include "nand_health.h"
 #include "network_test.h"
@@ -64,81 +65,54 @@ static void next_available_filename(const char *dir, char *out, int outsize) {
 }
 
 
-// shows a little menu when we find an existing report.
-// returns 0 = replace, 1 = keep both, 2 = cancel
+// asks what to do with an existing report.
+// returns 0 = replace, 1 = keep both, 2 = don't save
 static int ask_what_to_do(const char *path, long size) {
-    int sel = 0;
-    char szstr[64];
-    snprintf(szstr, sizeof(szstr), "%.1f KB", (float)size / 1024.0f);
-
-    while (1) {
-        u32 wpad, gpad;
-
-        printf("\x1b[2J\x1b[0;0H");
-        printf(UI_BGREEN " [+] WiiMedic" UI_RESET " " UI_CYAN "v" WIIMEDIC_VERSION UI_RESET "\n");
-        printf(UI_WHITE " -----------------------------------------------------------\n" UI_RESET);
-
-        printf("\n" UI_BYELLOW "   Found an existing report!\n\n" UI_RESET);
-        printf("   " UI_CYAN "File" UI_RESET " ......... " UI_BWHITE "%s\n" UI_RESET, path);
-        printf("   " UI_CYAN "Size" UI_RESET " ......... " UI_BWHITE "%s\n" UI_RESET, szstr);
-        printf("\n" UI_WHITE "   What do you want to do?\n\n" UI_RESET);
-
-        printf(sel == 0 ? UI_BGREEN "   >> [1] Overwrite it\n"          UI_RESET
-                        : UI_WHITE  "      [1] Overwrite it\n"           UI_RESET);
-        printf(sel == 1 ? UI_BGREEN "   >> [2] Keep it, save new file alongside\n" UI_RESET
-                        : UI_WHITE  "      [2] Keep it, save new file alongside\n" UI_RESET);
-        printf(sel == 2 ? UI_BGREEN "   >> [3] Cancel\n"                UI_RESET
-                        : UI_WHITE  "      [3] Cancel\n"                 UI_RESET);
-
-        printf("\n" UI_WHITE " -----------------------------------------------------------\n" UI_RESET);
-        printf(UI_WHITE " [UP/DOWN] Choose   [A] Confirm   [B] Cancel\n" UI_RESET);
-
-        while (1) {
-            bool brk = false;
-            WPAD_ScanPads();
-            PAD_ScanPads();
-            wpad = WPAD_ButtonsDown(0);
-            gpad = PAD_ButtonsDown(0);
-
-            if ((wpad & WPAD_BUTTON_UP) || (gpad & PAD_BUTTON_UP)) {
-                if (--sel < 0) sel = 2;
-                brk = true;
-            }
-            if ((wpad & WPAD_BUTTON_DOWN) || (gpad & PAD_BUTTON_DOWN)) {
-                if (++sel > 2) sel = 0;
-                brk = true;
-            }
-            if ((wpad & WPAD_BUTTON_A) || (gpad & PAD_BUTTON_A))
-                return sel;
-            if ((wpad & WPAD_BUTTON_B) || (gpad & PAD_BUTTON_B))
-                return 2;
-
-            if (brk) break;
-            VIDEO_WaitVSync();
-        }
-    }
+    static const char *const options[] = { "Replace it", "Keep it and save a new one", "Don't save a report" };
+    char detail[128];
+    snprintf(detail, sizeof(detail), "%s, %.1f KB", path, (float)size / 1024.0f);
+    return ui_choose("There's already a report", detail, options, 3);
 }
 
 
-static void run_quietly(void (*module)(void)) {
-    ui_set_quiet(true);
-    module();
-    ui_set_quiet(false);
+static Finding s_findings[CHECK_COUNT];
+static char    s_saved[2][64];  // what happened to the report, two short lines
+static bool    s_save_failed;
+
+const Finding *report_finding(int check) { return &s_findings[check]; }
+const char    *report_saved_line(int i)  { return s_saved[i]; }
+bool           report_save_failed(void)  { return s_save_failed; }
+
+void set_finding(Finding *f, FindLevel level, const char *title, const char *detail) {
+    f->level = level;
+    snprintf(f->title,  sizeof(f->title),  "%s", title);
+    snprintf(f->detail, sizeof(f->detail), "%s", detail);
+}
+
+static void saved(bool failed, const char *line1, const char *line2) {
+    s_save_failed = failed;
+    snprintf(s_saved[0], sizeof(s_saved[0]), "%s", line1);
+    snprintf(s_saved[1], sizeof(s_saved[1]), "%s", line2);
+}
+
+// one check: its rows, its part of the report and its conclusion
+static void do_check(FILE *fp, CheckId id, const char *message, void (*run)(void),
+                     void (*get_report)(char *, int), void (*get_finding)(Finding *)) {
+    static char section[8192];  // too big for the stack
+    ui_spin_start(message);
+    ui_start_page(id);
+    run();
+    get_report(section, sizeof(section));
+    report_write(fp, "%s", section);
+    get_finding(&s_findings[id]);
 }
 
 
 void run_report_generator(void) {
-    // static so we don't blow the stack - 8KB on the stack is a bad idea
-    static char section[8192];
     // save_path as a fixed buffer so we never have a dangling pointer
     static char save_path[256];
-    char buf[128];
     FILE *fp = NULL;
-
-    ui_draw_info("This runs all diagnostic modules and saves results to SD/USB.");
-    ui_draw_info("If you already ran a module, we'll use those results.");
-    ui_draw_info("Anything you haven't run yet gets run now.");
-    ui_printf("\n");
+    bool wanted = true;
 
     save_path[0] = '\0';
 
@@ -161,15 +135,9 @@ void run_report_generator(void) {
     }
 
     if (existing_sz >= 0) {
-        // ask_what_to_do uses raw printf so we must NOT be in scroll mode.
-        // ui_scroll_view hasn't been entered yet at this point so we're fine,
-        // but call VIDEO_WaitVSync first to make sure the last frame is flushed.
-        VIDEO_WaitVSync();
-
         int action = ask_what_to_do(existing_path, existing_sz);
         if (action == 2) {
-            ui_draw_info("Cancelled.");
-            return;
+            wanted = false;
         } else if (action == 1) {
             // keep the old one, find a new numbered name
             next_available_filename(base_dir, save_path, sizeof(save_path));
@@ -194,28 +162,13 @@ void run_report_generator(void) {
         save_path[sizeof(save_path) - 1] = '\0';
     }
 
-    if (save_path[0] == '\0') {
-        ui_draw_err("No writable storage found!");
-        ui_draw_warn("Insert an SD card or USB drive and try again.");
-        return;
-    }
-
-    // clear the dialog off screen and show something immediately so the
-    // user knows we're working - on real hardware the first module takes
-    // a second or two to init and it looks totally frozen without this
-    printf("\x1b[2J\x1b[0;0H");
-    printf(UI_BGREEN " [+] WiiMedic" UI_RESET " " UI_CYAN "v" WIIMEDIC_VERSION UI_RESET "\n");
-    printf(UI_WHITE " -----------------------------------------------------------\n" UI_RESET);
-    printf("\n" UI_BYELLOW "   Preparing report, please wait...\n" UI_RESET);
-    printf("\n" UI_WHITE "   This may take a minute on real hardware.\n" UI_RESET);
-    VIDEO_WaitVSync();
-    VIDEO_WaitVSync();
-
-    fp = fopen(save_path, "w");
-    if (!fp) {
-        ui_draw_err("Failed to open file for writing!");
-        ui_draw_warn("Check that the card isn't write-protected.");
-        return;
+    if (!wanted) {
+        saved(false, "Report not saved", "");
+    } else if (save_path[0] == '\0') {
+        saved(true, "Report not saved", "No SD card or USB drive found");
+    } else {
+        fp = fopen(save_path, "w");
+        if (!fp) saved(true, "Report not saved", "The card may be locked or full");
     }
 
     report_write(fp,
@@ -226,80 +179,38 @@ void run_report_generator(void) {
         "Post this file when asking for help on forums or Reddit.\n"
         "----------------------------------------------------------\n\n");
 
-    // the modules draw to the screen as they go. that's hidden here, since all
-    // of them together would fill the scroll buffer and hide the result.
-    // the report itself comes from the get_*_report functions.
-    ui_spin_start("[1/6] System information...");
-    get_system_info_report(section, sizeof(section));
-    report_write(fp, "%s", section);
+    do_check(fp, CHECK_SYSTEM,  "[1/6] Checking the system",
+             run_system_info,  get_system_info_report,  get_system_finding);
+    do_check(fp, CHECK_NAND,    "[2/6] Checking the Wii's memory",
+             run_nand_health,  get_nand_health_report,  get_nand_finding);
+    do_check(fp, CHECK_IOS,     "[3/6] Checking IOS",
+             run_ios_check,    get_ios_check_report,    get_ios_finding);
+    do_check(fp, CHECK_STORAGE, "[4/6] Testing SD and USB speed",
+             run_storage_test, get_storage_test_report, get_storage_finding);
+    do_check(fp, CHECK_PADS,    "[5/6] Looking for controllers",
+             scan_controllers_quick, get_controller_test_report, get_controller_finding);
 
-    ui_spin_start("[2/6] NAND health...");
-    if (!has_nand_health_run()) run_quietly(run_nand_health);
-    get_nand_health_report(section, sizeof(section));
-    report_write(fp, "%s", section);
+    // let IOS breathe after the NAND/IOS reads before hitting the WiFi stack
+    ui_spin_start("[6/6] Checking WiFi, this can take a minute");
+    int i;
+    net_deinit();
+    for (i = 0; i < 60; i++) VIDEO_WaitVSync();
+    do_check(fp, CHECK_NET,     "[6/6] Checking WiFi, this can take a minute",
+             run_network_test, get_network_test_report, get_network_finding);
 
-    ui_spin_start("[3/6] IOS installations...");
-    if (!has_ios_check_run()) run_quietly(run_ios_check);
-    get_ios_check_report(section, sizeof(section));
-    report_write(fp, "%s", section);
-
-    ui_spin_start("[4/6] Storage speed...");
-    if (!has_storage_test_run()) run_quietly(run_storage_test);
-    get_storage_test_report(section, sizeof(section));
-    report_write(fp, "%s", section);
-
-    ui_spin_start("[5/6] Controllers...");
-    scan_controllers_quick();
-    get_controller_test_report(section, sizeof(section));
-    report_write(fp, "%s", section);
-
-    ui_spin_start("[6/6] Network (this one is slow)...");
-    if (!has_network_test_run()) {
-        // let IOS breathe after the NAND/IOS reads before hitting the WiFi stack
-        int i;
-        net_deinit();
-        for (i = 0; i < 60; i++) VIDEO_WaitVSync();
-        run_quietly(run_network_test);
-    }
-    get_network_test_report(section, sizeof(section));
-    report_write(fp, "%s", section);
-    ui_spin_stop();
-
+    if (!fp) return;
     report_write(fp,
         "----------------------------------------------------------\n"
         "END OF WIIMEDIC DIAGNOSTIC REPORT\n"
         "----------------------------------------------------------\n");
 
-    long file_size = ftell(fp);
     bool write_failed = ferror(fp) != 0;
     if (fclose(fp) != 0) write_failed = true;
 
-    ui_printf("\n");
-    if (write_failed) {
-        ui_draw_err("The report didn't save properly.");
-        ui_draw_warn("The card may be full or failing. Try another one.");
-        return;
-    }
-    ui_draw_ok("Report saved!");
-
-    char pathmsg[192];
-    snprintf(pathmsg, sizeof(pathmsg), "Saved to: %s", save_path);
-    ui_draw_ok(pathmsg);
-
-    snprintf(buf, sizeof(buf), "File size: %ld bytes", file_size);
-    ui_draw_ok(buf);
-
-    if (existing_sz >= 0) {
-        if (strcmp(save_path, REPORT_PATH_SD) == 0 ||
-            strcmp(save_path, REPORT_PATH_USB) == 0)
-            ui_draw_info("Old report was overwritten.");
-        else {
-            ui_draw_info("Old report was kept.");
-            snprintf(pathmsg, sizeof(pathmsg), "New report: %s", save_path);
-            ui_draw_info(pathmsg);
-        }
-    }
-
-    ui_printf("\n");
-    ui_draw_info("Copy the .txt file to your PC and paste it when asking for help.");
+    if (write_failed)
+        saved(true, "The report didn't save", "The card may be full or failing");
+    else
+        saved(false, strncmp(save_path, "sd:", 3) == 0 ? "Report saved to your SD card"
+                                                       : "Report saved to your USB drive",
+              strrchr(save_path, '/') + 1);
 }

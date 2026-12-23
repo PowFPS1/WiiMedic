@@ -2,23 +2,12 @@
 <app version="1">
   <name>WiiMedic 2.0 beta</name>
   <coder>PowFPS1</coder>
-  <version>2.0.0-beta1</version>
-  <release_date>20261221</release_date>
+  <version>2.0.0-beta2</version>
+  <release_date>20261222</release_date>
   <short_description>Checks your Wii for problems</short_description>
-  <long_description>WiiMedic checks your Wii and tells you what needs fixing.
+  <long_description>WiiMedic checks your Wii and shows what needs fixing first. It looks at your Wii's memory, IOS, Priiloader, SD and USB drives, controllers and internet.
 
-This is a beta of the new version. The stable one is 1.4.
+Scan the code at the end to see the results on your phone, or save a report to share when you need help.
 
-Pick "Check my Wii" to run every check. Problems come first, each with what to do about it. The full report is saved to your SD card or USB drive, so you can share it when asking for help.
-
-You can also run one check at a time:
-- System info and brick protection
-- Wii memory (NAND) health
-- Installed IOS and cIOS
-- SD card and USB speed
-- Live controller test, with sticks, buttons and rumble
-- WiFi and internet
-
-Point at things with the Wii Remote or use the D-Pad. A selects, B goes back, HOME exits.
-  </long_description>
+This is a beta. The stable version is 1.4.</long_description>
 </app>

@@ -14,13 +14,15 @@
 #include "pads.h"
 #include "report.h"
 #include "screens.h"
+#include "share.h"
 #include "sound.h"
 #include "storage_test.h"
 #include "system_info.h"
 #include "ui_common.h"
+#include "update.h"
 #include "widgets.h"
 
-typedef enum { PAGE_HOME, PAGE_RUN, PAGE_RESULT, PAGE_PADS, PAGE_EXIT, PAGE_SUMMARY } Page;
+typedef enum { PAGE_HOME, PAGE_RUN, PAGE_RESULT, PAGE_PADS, PAGE_EXIT, PAGE_SUMMARY, PAGE_SHARE } Page;
 
 typedef struct {
     const char *name, *title;
@@ -334,9 +336,29 @@ static void draw_mark(RowType type, float x, float y) {
     }
 }
 
+static void draw_text_fit_left(FontId font, float x, float y, float size, float max_w,
+                               GXColor c, const char *s) {
+    float w = gfx_text_width(font, size, s);
+    gfx_text(font, x, y, w > max_w ? size * max_w / w : size, c, ALIGN_LEFT, s);
+}
+
+// same, but cuts off the end instead of shrinking
+static void draw_text_cut(FontId font, float x, float y, float size, float max_w,
+                          GXColor c, const char *s) {
+    char cut[64];
+    int n = snprintf(cut, sizeof(cut), "%s", s);
+    if (n > (int)sizeof(cut) - 1) n = sizeof(cut) - 1;
+    while (n > 3 && gfx_text_width(font, size, cut) > max_w) {
+        n--;
+        strcpy(cut + n - 3, "...");
+    }
+    gfx_text(font, x, y, size, c, ALIGN_LEFT, cut);
+}
+
 // plain text rows are tables, so anything after two or more spaces starts at
 // the column it would have in a fixed width font
-static void draw_table_row(const char *s, float x, float y) {
+static void draw_table_row(const char *s, float x, float y, float right) {
+    const float col_w = gfx_width() > 700 ? 10.5f : 8;  // tighter on 4:3 so the last column fits
     GXColor c = COL_INK;
     int col = 0;
     char part[128];
@@ -360,8 +382,10 @@ static void draw_table_row(const char *s, float x, float y) {
             col++;
         }
         part[n < 0 ? 0 : n] = '\0';
-        if (n > 0)
-            gfx_text(FONT_BODY, x + (start > 3 ? start - 3 : 0) * 10.5f, y, TEXT_SIZE, c, ALIGN_LEFT, part);
+        if (n > 0) {
+            float px = x + (start > 3 ? start - 3 : 0) * col_w;
+            draw_text_fit_left(FONT_BODY, px, y, TEXT_SIZE, right - px, c, part);
+        }
     }
 }
 
@@ -399,7 +423,7 @@ static void draw_results(const Input *in) {
                 float w = gfx_text_width(FONT_BOLD, TEXT_SIZE, s), room = right - value_x;
                 const char *label = r->label;
                 while (*label == ' ') label++;
-                gfx_text(FONT_BODY, x, mid, TEXT_SIZE, COL_SOFT, ALIGN_LEFT, label);
+                draw_text_cut(FONT_BODY, x, mid, TEXT_SIZE, value_x - x - 12, COL_SOFT, label);
                 gfx_text(FONT_BOLD, value_x, mid, w > room ? TEXT_SIZE * room / w : TEXT_SIZE,
                          row_color(r->color), ALIGN_LEFT, s);
                 gfx_rect(x, y + l->h - 1, right - x, 1, RGB(0xdde5e3), RGB(0xdde5e3));
@@ -416,7 +440,7 @@ static void draw_results(const Input *in) {
                 break;
             }
             case ROW_TEXT:
-                draw_table_row(s, x, mid);
+                draw_table_row(s, x, mid, right);
                 break;
             case ROW_BLANK:
                 break;
@@ -449,12 +473,6 @@ static void show_details(int id) {
     ui_view_page(id);
     layout_results();
     go(PAGE_RESULT, ID_DOCK_LEFT);
-}
-
-static void draw_text_fit_left(FontId font, float x, float y, float size, float max_w,
-                               GXColor c, const char *s) {
-    float w = gfx_text_width(font, size, s);
-    gfx_text(font, x, y, w > max_w ? size * max_w / w : size, c, ALIGN_LEFT, s);
 }
 
 // worst first, in the order of the home screen otherwise
@@ -492,6 +510,10 @@ static void draw_summary(const Input *in) {
     else if (problems == 1) snprintf(title, sizeof(title), "1 thing to look at");
     else                    snprintf(title, sizeof(title), "%d things to look at", problems);
     gfx_text(FONT_TITLE, x, 44, 28, COL_INK, ALIGN_LEFT, title);
+    if (update_version()[0]) {
+        snprintf(title, sizeof(title), "WiiMedic %s is out", update_version());
+        gfx_text(FONT_BOLD, x + w, 46, 17, COL_GREEN, ALIGN_RIGHT, title);
+    }
 
     for (i = 0; i < CHECK_COUNT; i++) {
         const int id = order[i];
@@ -527,7 +549,7 @@ static void draw_summary(const Input *in) {
     }
 
     const char *line2 = report_saved_line(1);
-    int dock = w_dock("Home", NULL, report_saved_line(0), line2[0] ? line2 : NULL, 0);
+    int dock = w_dock("Home", share_link()[0] ? "Share" : NULL, report_saved_line(0), line2[0] ? line2 : NULL, 0);
     if (report_save_failed())
         draw_mark(ROW_WARN, gfx_width() / 2 - gfx_text_width(FONT_BOLD, 18, report_saved_line(0)) / 2 - 18, 423);
 
@@ -541,9 +563,55 @@ static void draw_summary(const Input *in) {
             pads_open();
             go(PAGE_PADS, -1);
         }
+    } else if (dock == 2) {
+        go(PAGE_SHARE, ID_DOCK_LEFT);
     } else if (dock == 1 || in->b) {
         if (in->b) sound_play(SND_BACK);
         go(PAGE_HOME, home_id);
+    }
+}
+
+
+// ---------------------------------------------------------------- sharing
+
+static void draw_share(const Input *in) {
+    static const struct { float y; bool bold; const char *text; } text[] = {
+        {   0, true,  "Point your phone's"       },
+        {  24, true,  "camera at the code"       },
+        {  66, false, "It opens your results as" },
+        {  90, false, "a page. Send that to"     },
+        { 114, false, "whoever is helping you."  },
+        { 156, false, "Your WiFi name and"       },
+        { 180, false, "addresses aren't in it."  },
+    };
+    const QrCode *qr = share_qr();
+    const float x = MARGIN, y = 74, side = 302;
+    const float cell = side / (qr->size + 8);  // it needs a white edge 4 squares wide
+    const float tx = x + side + 28, tw = gfx_width() - MARGIN - tx;
+    const float k = tw > 400 ? 1.3f : 1;  // there's more room on a widescreen TV
+    int i, j;
+
+    gfx_text(FONT_TITLE, x, 44, 28, COL_INK, ALIGN_LEFT, "Share your results");
+
+    gfx_rrect(x - 3, y - 3, side + 6, side + 6, 15, COL_LINE, COL_LINE);
+    gfx_rrect(x, y, side, side, 12, COL_WHITE, COL_WHITE);
+    for (j = 0; j < qr->size; j++) {
+        for (i = 0; i < qr->size; i++) {
+            int start = i;
+            while (i < qr->size && qr->dark[j][i]) i++;
+            if (i > start)
+                gfx_rect(x + (start + 4) * cell, y + (j + 4) * cell, (i - start) * cell, cell,
+                         RGB(0x000000), RGB(0x000000));
+        }
+    }
+
+    for (i = 0; i < (int)(sizeof(text) / sizeof(text[0])); i++)
+        draw_text_fit_left(text[i].bold ? FONT_BOLD : FONT_BODY, tx, y + side / 2 + (text[i].y - 90) * k,
+                           (text[i].bold ? 20 : 18) * k, tw, text[i].bold ? COL_INK : COL_SOFT, text[i].text);
+
+    if (w_dock("Back", NULL, NULL, NULL, 0) == 1 || in->b) {
+        if (in->b) sound_play(SND_BACK);
+        go(PAGE_SUMMARY, ID_DOCK_RIGHT);
     }
 }
 
@@ -606,6 +674,7 @@ LeaveTo screens_run(void) {
             case PAGE_RESULT: draw_results(&in); break;
             case PAGE_EXIT:   draw_exit(&in); break;
             case PAGE_SUMMARY: draw_summary(&in); break;
+            case PAGE_SHARE:   draw_share(&in); break;
             case PAGE_PADS:
                 if (pads_draw(&in)) {
                     pads_close();

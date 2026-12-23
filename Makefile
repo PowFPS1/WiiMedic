@@ -58,7 +58,7 @@ OFILES		:=	$(CFILES:$(SOURCES)/%.c=$(BUILD)/%.o) \
 				$(sFILES:$(SOURCES)/%.s=$(BUILD)/%.o) \
 				$(SFILES:$(SOURCES)/%.S=$(BUILD)/%.o)
 
-VERSION		:=	2.0.0-beta1
+VERSION		:=	2.0.0-beta2
 # the beta gets its own folder so it can sit next to 1.4
 APP_DIR		:=	WiiMedic2
 DIST_DIR	:=	$(CURDIR)/dist

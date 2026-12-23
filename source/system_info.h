@@ -5,6 +5,11 @@
 #ifndef SYSTEM_INFO_H
 #define SYSTEM_INFO_H
 
+#include <stdbool.h>
+
+// True on a Wii U running in Wii mode (vWii)
+bool is_wii_u(void);
+
 // Run the system information display
 void run_system_info(void);
 

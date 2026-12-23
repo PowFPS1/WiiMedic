@@ -11,6 +11,7 @@
 #include "controller_test.h"
 #include "pads.h"
 #include "sound.h"
+#include "system_info.h"
 #include "widgets.h"
 
 #define HOLD_FRAMES  72      // how long B is held to leave
@@ -226,7 +227,7 @@ static void draw_gamecube(float x, float y, float w, float h, float shake) {
         gfx_text(FONT_BODY, x + w - 16, y + h - 20, 18, COL_SOFT, ALIGN_RIGHT, text);
     } else {
         gfx_text(FONT_BODY, x + w / 2, y + h - 20, 18, COL_SOFT, ALIGN_CENTER,
-                 "Plug in a controller to test it");
+                 is_wii_u() ? "A Wii U has no GameCube ports" : "Plug in a controller to test it");
     }
 }
 

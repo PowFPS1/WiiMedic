@@ -13,6 +13,7 @@
 #include <unistd.h>
 
 #include "findings.h"
+#include "share.h"
 #include "system_info.h"
 #include "ui_common.h"
 
@@ -26,6 +27,26 @@
 // file doesn't exist. anything else (like -102, access denied) means we
 // couldn't look, which is not the same as "not there"
 #define ISFS_ENOTFOUND -106
+
+
+// Wii mode on a Wii U starts its Wii Menu through this title. it's always there,
+// and a real Wii never has it.
+#define BC_NAND_ID (u64)0x0000000100000200ULL
+
+// the Wii U's chip also has CAFE in its ID, but that can only be read when the
+// Homebrew Channel gives the app full hardware access
+#define HW_AHBPROT   (*(volatile u32 *)0xCD800064)
+#define LT_CHIPREVID (*(volatile u32 *)0xCD8005A0)
+
+bool is_wii_u(void) {
+    static int answer = -1;
+    if (answer < 0) {
+        u32 size = 0;
+        answer = (ES_GetStoredTMDSize(BC_NAND_ID, &size) >= 0 && size > 0) ||
+                 (HW_AHBPROT == 0xFFFFFFFF && (LT_CHIPREVID >> 16) == 0xCAFE);
+    }
+    return answer;
+}
 
 
 // grabs the content ID that the system menu is currently booting.
@@ -119,6 +140,8 @@ static void get_priiloader_version(char *out, int maxlen) {
 
     u32 content_id = get_SM_boot_content_id();
     if (content_id == 0) return;
+    // on a Wii U Priiloader sits in a file of its own next to the menu
+    if (is_wii_u()) content_id = 0x20000000 | (content_id & 0x0FFFFFFF);
 
     s32 isfs_res = ISFS_Initialize();
     bool we_opened_isfs = (isfs_res >= 0);
@@ -245,7 +268,7 @@ static void collect_protection_info(void) {
     s_has_priiloader = detect_priiloader(&s_prii_checked);
     if (s_has_priiloader)
         get_priiloader_version(s_prii_ver, sizeof(s_prii_ver));
-    s_boot1_ok   = get_boot1_bootmii_compatible();
+    s_boot1_ok   = is_wii_u() ? 0 : get_boot1_bootmii_compatible();
     s_has_bm_ios = detect_bootmii_ios();
     s_cached = true;
 }
@@ -258,6 +281,10 @@ typedef enum { BOOT2_NO, BOOT2_MAYBE, BOOT2_YES } Boot2Support;
 static Boot2Support get_boot2_support(const char **text) {
     u32 boot2_ver = 0;
 
+    if (is_wii_u()) {
+        *text = "Not possible on a Wii U";
+        return BOOT2_NO;
+    }
     if (SYS_GetHollywoodRevision() >= 0x21) {
         *text = "Not possible (late hardware)";
         return BOOT2_NO;
@@ -372,6 +399,8 @@ void run_system_info(void) {
 
     ui_draw_section("Hardware");
 
+    ui_draw_kv("Console", is_wii_u() ? "Wii U in Wii mode (vWii)" : "Wii");
+
     snprintf(buf, sizeof(buf), "0x%08X", hollywood_ver);
     ui_draw_kv("Hollywood Revision", buf);
 
@@ -381,7 +410,7 @@ void run_system_info(void) {
     if (boot2_ret >= 0) {
         snprintf(buf, sizeof(buf), "v%u", boot2_ver);
         ui_draw_kv("Boot2 Version", buf);
-        if (boot2_ver >= 5)
+        if (boot2_ver >= 5 && !is_wii_u())
             ui_draw_warn("Boot2v5+ - BootMii can only run as IOS on this unit");
     }
 
@@ -404,10 +433,12 @@ void run_system_info(void) {
     ui_draw_kv("Running IOS", buf);
 
     // these never change on a Wii but nice to have in a report
-    ui_draw_kv("CPU",       "Broadway (IBM PowerPC 750CL)");
-    ui_draw_kv("CPU Clock", "729 MHz");
-    ui_draw_kv("GPU",       "Hollywood (ATI/AMD)");
-    ui_draw_kv("GPU Clock", "243 MHz");
+    if (!is_wii_u()) {
+        ui_draw_kv("CPU",       "Broadway (IBM PowerPC 750CL)");
+        ui_draw_kv("CPU Clock", "729 MHz");
+        ui_draw_kv("GPU",       "Hollywood (ATI/AMD)");
+        ui_draw_kv("GPU Clock", "243 MHz");
+    }
 
     ui_draw_section("Brick Protection");
     {
@@ -440,11 +471,23 @@ void run_system_info(void) {
                 break;
             case PROTECT_UNSURE:
                 ui_draw_warn("Brick protection: NOT SURE");
+                if (is_wii_u()) {
+                    ui_draw_info("Run the Load Priiloader app from the Homebrew Channel.");
+                    ui_draw_info("If Priiloader opens, you're covered.");
+                    break;
+                }
                 ui_draw_info("Hold RESET while turning the Wii on. If Priiloader opens,");
                 ui_draw_info("or BootMii shows up by itself, you're covered.");
                 ui_draw_info("If neither does, install Priiloader.");
                 break;
             default:
+                if (is_wii_u()) {
+                    // not an error, the Wii U side still works if Wii mode breaks
+                    ui_draw_warn("Brick protection: NONE - Priiloader not found");
+                    ui_draw_info("Only install Priiloader 0.10.0 or newer on a Wii U.");
+                    ui_draw_info("Older versions weren't made for it and can break Wii mode.");
+                    break;
+                }
                 ui_draw_err("Brick protection: NONE - install Priiloader");
                 break;
         }
@@ -465,9 +508,7 @@ void get_system_info_report(char *buf, int bufsize) {
     s32 ios_rev       = IOS_GetRevision();
     u32 boot2_ver     = 0;
     s32 boot2_ret     = ES_GetBoot2Version(&boot2_ver);
-    u32 device_id     = 0;
 
-    ES_GetDeviceID(&device_id);
     collect_protection_info();
 
     const char *boot2_str;
@@ -484,7 +525,9 @@ void get_system_info_report(char *buf, int bufsize) {
     Protection prot = get_protection();
     const char *rating =
         (prot == PROTECT_GOOD)   ? "GOOD" :
+        (prot == PROTECT_UNSURE && is_wii_u()) ? "NOT SURE (run Load Priiloader to check)" :
         (prot == PROTECT_UNSURE) ? "NOT SURE (needs Priiloader or BootMii in boot2)" :
+        is_wii_u() ? "NONE (on a Wii U, only install Priiloader 0.10.0 or newer)" :
                                    "NONE";
 
     char boot2_ver_str[16];
@@ -493,13 +536,13 @@ void get_system_info_report(char *buf, int bufsize) {
 
     snprintf(buf, bufsize,
              "=== SYSTEM INFORMATION ===\n"
+             "Console:             %s\n"
              "Region:              %s\n"
              "Video Standard:      %s\n"
              "Language:            %s\n"
              "Aspect Ratio:        %s\n"
              "Progressive Scan:    %s\n"
              "Hollywood Revision:  0x%08X\n"
-             "Device ID:           %u\n"
              "Boot2 Version:       %s\n"
              "Running IOS:         IOS%d (rev %d)\n"
              "MEM1 Arena Free:     %u KB\n"
@@ -511,9 +554,10 @@ void get_system_info_report(char *buf, int bufsize) {
              "BootMii (IOS):       %s\n"
              "Protection Rating:   %s\n"
              "\n",
+             is_wii_u() ? "Wii U in Wii mode (vWii)" : "Wii",
              get_region_string(), get_video_mode_string(),
              get_language_string(), get_aspect_string(),
-             get_progressive_string(), hollywood_ver, device_id, boot2_ver_str,
+             get_progressive_string(), hollywood_ver, boot2_ver_str,
              ios_ver, ios_rev, mem1_size / 1024, mem2_size / 1024,
              prii_str, boot2_str,
              s_has_bm_ios ? "Installed" : "Not found",
@@ -525,15 +569,44 @@ void get_system_finding(Finding *f) {
     collect_protection_info();
     switch (get_protection()) {
         case PROTECT_GOOD:
-            set_finding(f, FIND_OK, "Protected by Priiloader", "");
+            set_finding(f, 1, FIND_OK, "Protected by Priiloader", "");
             break;
         case PROTECT_UNSURE:
-            set_finding(f, FIND_WARN, "Couldn't check for Priiloader",
-                        "Hold Reset while turning the Wii on to see if it opens.");
+            set_finding(f, 2, FIND_WARN, "Couldn't check for Priiloader",
+                        is_wii_u() ? "Run the Load Priiloader app to see if it opens."
+                                   : "Hold Reset while turning the Wii on to see if it opens.");
             break;
         default:
-            set_finding(f, FIND_BAD, "Priiloader is not installed",
-                        "If the Wii Menu breaks, you may not get back in.");
+            // a broken Wii mode can be fixed from the Wii U side, so it's not as bad there
+            if (is_wii_u())
+                set_finding(f, 3, FIND_WARN, "Priiloader is not installed",
+                            "On a Wii U, only install version 0.10.0 or newer.");
+            else
+                set_finding(f, 3, FIND_BAD, "Priiloader is not installed",
+                            "If the Wii Menu breaks, you may not get back in.");
             break;
     }
+}
+
+
+void share_system(void) {
+    s32 region = CONF_GetRegion();
+    u32 size = 0, version = 0;
+
+    // the Wii Menu version, like 513 for 4.3U
+    if (ES_GetStoredTMDSize(SM_ID, &size) >= 0 && size > 0) {
+        signed_blob *blob = (signed_blob *)memalign(32, (size + 31) & ~31);
+        if (blob && ES_GetStoredTMD(SM_ID, blob, size) >= 0)
+            version = ((tmd *)SIGNATURE_PAYLOAD(blob))->title_version;
+        free(blob);
+    }
+
+    const char *unused;
+    collect_protection_info();
+    share_put(is_wii_u(), 1);
+    share_put(region < 0 ? 7 : region, 3);
+    share_put(version, 10);
+    share_put(s_has_priiloader ? 1 : s_prii_checked ? 0 : 2, 2);
+    share_put(s_has_bm_ios, 1);
+    share_put(get_boot2_support(&unused), 2);
 }

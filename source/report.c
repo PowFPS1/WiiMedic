@@ -23,6 +23,7 @@
 #include "nand_health.h"
 #include "network_test.h"
 #include "report.h"
+#include "share.h"
 #include "storage_test.h"
 #include "system_info.h"
 #include "ui_common.h"
@@ -66,9 +67,11 @@ static void next_available_filename(const char *dir, char *out, int outsize) {
 
 
 // asks what to do with an existing report.
-// returns 0 = replace, 1 = keep both, 2 = don't save
+// keeping comes first so a quick A press never wipes an old report. not saving
+// comes last because B picks the last one.
+enum { ASK_KEEP, ASK_REPLACE, ASK_DONT_SAVE };
 static int ask_what_to_do(const char *path, long size) {
-    static const char *const options[] = { "Replace it", "Keep it and save a new one", "Don't save a report" };
+    static const char *const options[] = { "Keep it and save a new one", "Replace it", "Don't save a report" };
     char detail[128];
     snprintf(detail, sizeof(detail), "%s, %.1f KB", path, (float)size / 1024.0f);
     return ui_choose("There's already a report", detail, options, 3);
@@ -83,8 +86,9 @@ const Finding *report_finding(int check) { return &s_findings[check]; }
 const char    *report_saved_line(int i)  { return s_saved[i]; }
 bool           report_save_failed(void)  { return s_save_failed; }
 
-void set_finding(Finding *f, FindLevel level, const char *title, const char *detail) {
+void set_finding(Finding *f, int code, FindLevel level, const char *title, const char *detail) {
     f->level = level;
+    f->code  = code;
     snprintf(f->title,  sizeof(f->title),  "%s", title);
     snprintf(f->detail, sizeof(f->detail), "%s", detail);
 }
@@ -136,9 +140,9 @@ void run_report_generator(void) {
 
     if (existing_sz >= 0) {
         int action = ask_what_to_do(existing_path, existing_sz);
-        if (action == 2) {
+        if (action == ASK_DONT_SAVE) {
             wanted = false;
-        } else if (action == 1) {
+        } else if (action == ASK_KEEP) {
             // keep the old one, find a new numbered name
             next_available_filename(base_dir, save_path, sizeof(save_path));
         } else {
@@ -165,7 +169,7 @@ void run_report_generator(void) {
     if (!wanted) {
         saved(false, "Report not saved", "");
     } else if (save_path[0] == '\0') {
-        saved(true, "Report not saved", "No SD card or USB drive found");
+        saved(true, "Report not saved", "No FAT32 SD card or USB drive found");
     } else {
         fp = fopen(save_path, "w");
         if (!fp) saved(true, "Report not saved", "The card may be locked or full");
@@ -198,7 +202,11 @@ void run_report_generator(void) {
     do_check(fp, CHECK_NET,     "[6/6] Checking WiFi, this can take a minute",
              run_network_test, get_network_test_report, get_network_finding);
 
+    share_make();
+
     if (!fp) return;
+    if (share_link()[0])
+        report_write(fp, "These results as a page you can share:\n%s\n\n", share_link());
     report_write(fp,
         "----------------------------------------------------------\n"
         "END OF WIIMEDIC DIAGNOSTIC REPORT\n"

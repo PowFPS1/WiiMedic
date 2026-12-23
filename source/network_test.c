@@ -21,7 +21,10 @@
 
 #include "findings.h"
 #include "network_test.h"
+#include "share.h"
+#include "system_info.h"
 #include "ui_common.h"
+#include "update.h"
 
 #define MAX_SCAN_APS  32
 #define SCAN_BUF_SIZE 4096
@@ -42,6 +45,7 @@ static bool s_wifi_ok      = false;
 static bool s_wd_ok        = false;
 static bool s_ip_ok        = false;
 static char s_ip_str[32]   = "N/A";
+static char s_ip_range[16] = "N/A";  // for the report, which gets posted online
 static bool s_test_done    = false;
 static bool s_wdinfo_valid = false;
 static int  s_ap_count     = 0;
@@ -92,14 +96,6 @@ static const char *security_str(BSSDescriptor *bss) {
     if (WD_GetIELength(bss, IEID_SECURITY) > 0)    return "WPA2";
     return "WEP/WPA";
 }
-
-static const char *signal_str(u8 level) {
-    if (level == 0) return "Weak  ";
-    if (level == 1) return "Fair  ";
-    if (level == 2) return "Good  ";
-    return "Strong";
-}
-
 
 // tries a TCP connect to a known host. measures how long it takes.
 // we use this to check if the internet is actually reachable, not just that
@@ -152,9 +148,38 @@ static u16 bss_entry_len(BSSDescriptor *bss) {
 }
 
 
-// parses the scan results buffer and prints each AP.
+// the font only has plain letters, so anything else becomes one ? each
+static void copy_ssid(char *out, const BSSDescriptor *bss) {
+    int i, n = 0;
+    for (i = 0; i < bss->SSIDLength; i++) {
+        u8 c = bss->SSID[i];
+        if ((c & 0xC0) == 0x80) continue;  // the rest of the letter before it
+        out[n++] = c >= 32 && c < 127 ? c : '?';
+    }
+    out[n] = '\0';
+    if (n == 0) strcpy(out, "(Hidden)");
+}
+
+
+// one network, on screen and in the report.
 // names and BSSIDs must never go in the report. people post it online, and a
 // BSSID can be looked up to find where someone lives. same for the Wii's MAC.
+static int show_ap(BSSDescriptor *bss, int rpos) {
+    static const char *const names[] = { "Weak", "Fair", "Good", "Strong" };
+    u8 sig = WD_GetRadioLevel(bss);
+    const char *level = names[sig > 3 ? 3 : sig], *security = security_str(bss);
+    char ssid[33], value[64];
+
+    copy_ssid(ssid, bss);
+    snprintf(value, sizeof(value), "%s, channel %d, %s", level, bss->channel, security);
+    ui_draw_kv_color(ssid, sig >= 2 ? UI_BGREEN : sig == 1 ? UI_BYELLOW : UI_BRED, value);
+
+    return rpos + snprintf(s_report + rpos, sizeof(s_report) - rpos,
+                           "  Ch:%d  Signal:%s  %s\n", bss->channel, level, security);
+}
+
+
+// parses the scan results buffer and prints each AP.
 // the buffer format varies by IOS version which is delightful.
 // we try the "2-byte count then descriptors" format first, fall back to
 // walking by bss->length if that turns up nothing.
@@ -202,25 +227,7 @@ static int parse_and_display_aps(int *rpos_ptr, u8 *buf, s32 scan_ret) {
                     continue;
                 }
 
-                char ssid[33], line[128];
-                memset(ssid, 0, sizeof(ssid));
-                if (bss->SSIDLength > 0 && bss->SSIDLength <= 32)
-                    memcpy(ssid, bss->SSID, bss->SSIDLength);
-                else
-                    strcpy(ssid, "(Hidden)");
-
-                u8 sig = WD_GetRadioLevel(bss);
-
-                snprintf(line, sizeof(line), "%-24s Ch:%-2d  Sig:%s  %s",
-                         ssid, bss->channel, signal_str(sig), security_str(bss));
-
-                if (sig >= 2) ui_draw_ok(line);
-                else if (sig == 1) ui_draw_warn(line);
-                else ui_draw_err(line);
-
-                rpos += snprintf(s_report + rpos, sizeof(s_report) - rpos,
-                                 "  Ch:%d  Signal:%s  %s\n",
-                                 bss->channel, signal_str(sig), security_str(bss));
+                rpos = show_ap(bss, rpos);
                 count++;
                 ptr += entry_len;
             }
@@ -249,23 +256,7 @@ static int parse_and_display_aps(int *rpos_ptr, u8 *buf, s32 scan_ret) {
                 continue;
             }
 
-            char ssid[33], line[128];
-            memset(ssid, 0, sizeof(ssid));
-            if (bss->SSIDLength > 0) memcpy(ssid, bss->SSID, bss->SSIDLength);
-            else strcpy(ssid, "(Hidden)");
-
-            u8 sig = WD_GetRadioLevel(bss);
-
-            snprintf(line, sizeof(line), "%-24s Ch:%-2d  Sig:%s  %s",
-                     ssid, bss->channel, signal_str(sig), security_str(bss));
-
-            if (sig >= 2) ui_draw_ok(line);
-            else if (sig == 1) ui_draw_warn(line);
-            else ui_draw_err(line);
-
-            rpos += snprintf(s_report + rpos, sizeof(s_report) - rpos,
-                             "  Ch:%d  Signal:%s  %s\n",
-                             bss->channel, signal_str(sig), security_str(bss));
+            rpos = show_ap(bss, rpos);
             count++;
             ptr += entry_len;
         }
@@ -301,6 +292,7 @@ static bool run_connectivity(void) {
     u8 a = (ip >> 24) & 0xFF, b = (ip >> 16) & 0xFF;
     s_ip_ok = true;
     ip_to_str(ip, s_ip_str, sizeof(s_ip_str));
+    snprintf(s_ip_range, sizeof(s_ip_range), "%d.%d.x.x", a, b);
 
     ui_draw_section("IP Configuration");
     ui_draw_kv("IP Address", s_ip_str);
@@ -330,6 +322,14 @@ static bool run_connectivity(void) {
     }
 
     s_online = dns_ok || http_ok;
+    if (s_online) {
+        char msg[64];
+        update_check();
+        if (update_version()[0]) {
+            snprintf(msg, sizeof(msg), "WiiMedic %s is out, get it from the Open Shop Channel", update_version());
+            ui_draw_warn(msg);
+        }
+    }
     return s_online;
 }
 
@@ -414,6 +414,7 @@ void run_network_test(void) {
     s_online = s_module_ok = false;
     s_ap_count = 0;
     strcpy(s_ip_str, "N/A");
+    strcpy(s_ip_range, "N/A");
 
     // write the header with placeholder values that we'll patch in later
     rpos += snprintf(s_report + rpos, sizeof(s_report) - rpos,
@@ -443,11 +444,13 @@ void run_network_test(void) {
                 break;
             case -6:
                 ui_draw_warn("No wireless network configured");
-                ui_draw_info("Set up WiFi in Wii System Settings first");
+                ui_draw_info(is_wii_u() ? "Set up internet in the Wii U's own settings first"
+                                        : "Set up WiFi in Wii System Settings first");
                 break;
             case -24:
                 ui_draw_warn("Not connected (error -24)");
-                ui_draw_info("Go to Wii Settings -> Internet -> Connection Settings");
+                ui_draw_info(is_wii_u() ? "Set up internet in the Wii U's own settings"
+                                        : "Go to Wii Settings -> Internet -> Connection Settings");
                 break;
             case -116:
                 ui_draw_warn("Connection timed out (error -116)");
@@ -499,7 +502,13 @@ void run_network_test(void) {
 
                 mac_to_str(s_wdinfo.MAC, mac_str, sizeof(mac_str));
                 ui_draw_kv("MAC Address", mac_str);
-                if (has_firmware) ui_draw_kv("Firmware", (const char *)s_wdinfo.version);
+                if (has_firmware) {
+                    // just the number, the whole thing is too long for the screen
+                    char *v = strstr((char *)s_wdinfo.version, "Ver."), number[24];
+                    snprintf(number, sizeof(number), "%.*s", v ? (int)strcspn(v + 4, "/ ") : 23,
+                             v ? v + 4 : (const char *)s_wdinfo.version);
+                    ui_draw_kv("Firmware", number);
+                }
 
                 u8 c0 = s_wdinfo.CountryCode[0], c1 = s_wdinfo.CountryCode[1];
                 if (c0 >= 'A' && c0 <= 'Z' && c1 >= 'A' && c1 <= 'Z') {
@@ -589,7 +598,8 @@ void run_network_test(void) {
             ui_draw_warn(msg);
 
             if (ret2 == -24)
-                ui_draw_info("Configure WiFi in Wii Settings -> Internet first");
+                ui_draw_info(is_wii_u() ? "Set up internet in the Wii U's own settings first"
+                                        : "Configure WiFi in Wii Settings -> Internet first");
             else if (ret2 == -116)
                 ui_draw_info("Error -116 = timeout. Router may be rejecting connection.");
 
@@ -601,25 +611,31 @@ void run_network_test(void) {
     if (s_wifi_ok) {
         rpos += snprintf(s_report + rpos, sizeof(s_report) - rpos,
                          "\n=== NETWORK CONNECTIVITY ===\nWiFi Status: Connected\n"
-                         "IP Address: %s\n", s_ip_str);
+                         "IP Address: %s\n", s_ip_range);
     } else {
         rpos += snprintf(s_report + rpos, sizeof(s_report) - rpos,
                          "\n=== NETWORK CONNECTIVITY ===\nWiFi Status: FAILED (error %d)\n",
                          last_err);
         if (last_err == -24)
             rpos += snprintf(s_report + rpos, sizeof(s_report) - rpos,
-                             "  (error -24 = no connection configured in Wii Settings)\n");
+                             "  (error -24 = no connection configured in %s)\n",
+                             is_wii_u() ? "the Wii U's settings" : "Wii Settings");
         else if (last_err == -116)
             rpos += snprintf(s_report + rpos, sizeof(s_report) - rpos,
                              "  (error -116 = connection timed out)\n");
     }
+
+    if (update_version()[0])
+        rpos += snprintf(s_report + rpos, sizeof(s_report) - rpos,
+                         "A newer WiiMedic is out: %s\n", update_version());
 
     // the driver can start fine even when the module itself is dead, so only
     // call it working if it actually did something
     bool module_ok = s_wifi_ok || s_wdinfo_valid || s_ap_count > 0;
     s_module_ok = module_ok;
     s_last_err  = last_err;
-    if (s_wd_ok && !module_ok) {
+    // a Wii U has a different WiFi card, so this wouldn't mean it's broken there
+    if (s_wd_ok && !module_ok && !is_wii_u()) {
         ui_draw_section("WiFi Module");
         ui_draw_err("The WiFi module isn't responding properly");
         ui_draw_info("It gave no valid card info and found no networks.");
@@ -640,12 +656,13 @@ void run_network_test(void) {
         char *p = strstr(s_report, "Searching...   ");
         if (p) {
             char tmp[16];
-            snprintf(tmp, sizeof(tmp), "%-14s", !s_wd_ok ? "Failed" : module_ok ? "Working" : "Not responding");
+            snprintf(tmp, sizeof(tmp), "%-14s", module_ok ? "Working" : is_wii_u() ? "Not checked" :
+                     !s_wd_ok ? "Failed" : "Not responding");
             memcpy(p, tmp, 14);
 
             p = strstr(p + 14, "Searching...   ");
             if (p) {
-                snprintf(tmp, sizeof(tmp), "%-14s", s_ip_str);
+                snprintf(tmp, sizeof(tmp), "%-14s", s_ip_range);
                 memcpy(p, tmp, 14);
             }
         }
@@ -666,13 +683,21 @@ void get_network_test_report(char *buf, int bufsize) {
 
 void get_network_finding(Finding *f) {
     if (s_online)
-        set_finding(f, FIND_OK, "Internet works", "");
+        set_finding(f, 1, FIND_OK, "Internet works", "");
     else if (s_wifi_ok)
-        set_finding(f, FIND_WARN, "WiFi connects, but there's no internet", "Check your router.");
-    else if (!s_wd_ok || !s_module_ok)
-        set_finding(f, FIND_BAD, "The WiFi module isn't responding", "It may be loose or broken.");
+        set_finding(f, 2, FIND_WARN, "WiFi connects, but there's no internet", "Check your router.");
+    else if ((!s_wd_ok || !s_module_ok) && !is_wii_u())
+        set_finding(f, 3, FIND_BAD, "The WiFi module isn't responding", "It may be loose or broken.");
     else if (s_last_err == -116)
-        set_finding(f, FIND_WARN, "WiFi timed out", "The Wii needs a 2.4 GHz network with WPA2.");
+        set_finding(f, 4, FIND_WARN, "WiFi timed out", "The Wii needs a 2.4 GHz network with WPA2.");
     else
-        set_finding(f, FIND_WARN, "Not connected to the internet", "Set it up in Wii Settings, under Internet.");
+        set_finding(f, 5, FIND_WARN, "Not connected to the internet",
+                    is_wii_u() ? "Set it up in the Wii U's own settings."
+                               : "Set it up in Wii Settings, under Internet.");
+}
+
+
+void share_network(void) {
+    share_put(s_wifi_ok ? 0 : abs(s_last_err), 8);
+    share_put(s_ap_count > 0 ? s_ap_count : 0, 6);  // -1 = the scan failed
 }

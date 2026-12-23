@@ -11,6 +11,7 @@
 
 #include "controller_test.h"
 #include "findings.h"
+#include "share.h"
 #include "ui_common.h"
 
 static int s_gc_detected  = 0;
@@ -138,14 +139,21 @@ void get_controller_finding(Finding *f) {
     int n = s_gc_detected + s_wm_detected;
 
     if (s_drifting) {
-        set_finding(f, FIND_WARN, "A stick may be drifting", "Open this and let go of the stick to check.");
+        set_finding(f, 1, FIND_WARN, "A stick may be drifting", "Open this and let go of the stick to check.");
     } else if (s_low_battery) {
         snprintf(title, sizeof(title), "Wii Remote %d has a low battery", s_low_battery);
-        set_finding(f, FIND_WARN, title, "Change the batteries soon.");
+        set_finding(f, 2, FIND_WARN, title, "Change the batteries soon.");
     } else if (n) {
         snprintf(title, sizeof(title), n == 1 ? "1 controller found" : "%d controllers found", n);
-        set_finding(f, FIND_OK, title, "");
+        set_finding(f, 3, FIND_OK, title, "");
     } else {
-        set_finding(f, FIND_NOTE, "No controllers found", "");
+        set_finding(f, 4, FIND_NOTE, "No controllers found", "");
     }
+}
+
+
+void share_controllers(void) {
+    share_put(s_gc_detected, 3);
+    share_put(s_wm_detected, 3);
+    share_put(s_low_battery, 3);
 }

@@ -11,7 +11,7 @@
 #include <stdbool.h>
 
 /* App version */
-#define WIIMEDIC_VERSION "2.0.0-beta1"
+#define WIIMEDIC_VERSION "2.0.0-beta2"
 
 /* Color tags. These can also be used inside ui_printf text. */
 #define UI_RESET "\x1b[0m"

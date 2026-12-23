@@ -27,12 +27,16 @@ If you find it useful, a star on the repo helps a lot.
 
 ![Results after checking a Wii](docs/results.png)
 
+**Share** shows a QR code that opens the results on your phone, so you can send them to whoever is helping you. The results are inside the link, so nothing gets uploaded. Your WiFi name and addresses aren't in it.
+
+![The Share screen with its QR code](docs/share.png)
+
 You can also open one check at a time:
 
 - **System:** firmware version, hardware revision, BootMii and Priiloader detection, and a brick protection rating
 - **Wii memory:** looks for leftover files, low space, bad blocks and interrupted installs, then gives the NAND a health score out of 100
 - **IOS:** lists every installed IOS, including cIOS and stubs
-- **Storage:** tests how fast your SD card and USB drive are
+- **Storage:** tests how fast your SD card and USB drive are, and checks how they're formatted
 - **Controllers:** a live test of buttons, sticks, rumble and batteries for Wii Remotes, Nunchuks and GameCube controllers
 - **Internet:** WiFi card info, nearby networks and whether you can get online
 
@@ -100,6 +104,20 @@ The font is [M PLUS Rounded 1c](https://fonts.google.com/specimen/M+PLUS+Rounded
 Built with [devkitPro](https://devkitpro.org/) and [libogc](https://github.com/devkitPro/libogc). Thanks to r/WiiHacks and GBAtemp for feedback and testing.
 
 ## Changelog
+
+### v2.0.0 beta 2
+- **Share:** a QR code after Check my Wii opens your results on your phone, and the report has the same link
+- Knows when it's on a Wii U, and gives the right advice there for Priiloader, cIOS and internet
+- Fixed IOS notes running under the scroll bar on 4:3 TVs
+- Nearby WiFi networks line up in columns
+- The report no longer includes the Device ID, a number unique to each Wii
+- Keeping your old report is now the first choice
+- Tells you when a drive is exFAT, NTFS, WBFS or GPT, instead of saying nothing is plugged in
+- Finds a drive you plug in after WiiMedic has started
+- Storage tips only show when they fit your drives
+- Says when a newer WiiMedic is out, if your Wii is online. The page you open with Share does too
+- The report only shows the first half of your Wii's local IP address
+- New icon
 
 ### v2.0.0 beta 1
 - New look, with pointer controls, sounds and menu music

@@ -17,11 +17,14 @@ typedef enum {
 
 typedef struct {
     FindLevel level;
+    int  code;
     char title[48];
     char detail[80];  // what to do about it, only shown for WARN and BAD
 } Finding;
 
-void set_finding(Finding *f, FindLevel level, const char *title, const char *detail);
+// code goes in shared links, and docs/index.html has the text for each one. it's
+// 1 to 15 and separate for each check. don't change what a used one means.
+void set_finding(Finding *f, int code, FindLevel level, const char *title, const char *detail);
 
 // each check fills one in from its last run. the worst thing it found wins
 void get_system_finding(Finding *f);

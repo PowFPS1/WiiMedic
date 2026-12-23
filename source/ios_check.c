@@ -11,6 +11,8 @@
 
 #include "findings.h"
 #include "ios_check.h"
+#include "share.h"
+#include "system_info.h"
 #include "ui_common.h"
 
 #define MAX_REPORT 8192
@@ -84,6 +86,7 @@ static char s_report[MAX_REPORT];
 static int  s_total_ios  = 0;
 static int  s_stub_count = 0;
 static int  s_cios_count = 0;
+static struct { u8 slot; u16 revision; } s_cios[6];  // one for each slot below
 static bool s_scan_done  = false;
 
 
@@ -192,6 +195,8 @@ void run_ios_check(void) {
         } else if (is_cios_slot(lower)) {
             status = "cIOS";
             color  = UI_BCYAN;
+            s_cios[s_cios_count].slot     = lower;
+            s_cios[s_cios_count].revision = revision;
             s_cios_count++;
         } else if (lower == 254 || lower == 236) {
             status = "BootMii";
@@ -243,7 +248,8 @@ void run_ios_check(void) {
         ui_draw_ok("cIOS detected - USB loaders should work");
     } else {
         ui_draw_warn("No cIOS found - USB loaders won't work without one");
-        ui_draw_info("Install d2x cIOS via d2x cIOS Installer (slots 248-251)");
+        ui_draw_info(is_wii_u() ? "Use the d2x cIOS Installer for vWii, not the normal one"
+                                : "Install d2x cIOS via d2x cIOS Installer (slots 248-251)");
     }
 
     ui_printf("\n");
@@ -259,9 +265,23 @@ void get_ios_check_report(char *buf, int bufsize) {
 
 void get_ios_finding(Finding *f) {
     if (!s_scan_done)
-        set_finding(f, FIND_WARN, "Couldn't read the IOS list", "Open this to see what went wrong.");
+        set_finding(f, 1, FIND_WARN, "Couldn't read the IOS list", "Open this to see what went wrong.");
     else if (s_cios_count == 0)
-        set_finding(f, FIND_WARN, "No cIOS installed", "USB loaders need one. Install d2x cIOS to use them.");
+        set_finding(f, 2, FIND_WARN, "No cIOS installed",
+                    is_wii_u() ? "USB loaders need one. Use the d2x installer for vWii."
+                               : "USB loaders need one. Install d2x cIOS to use them.");
     else
-        set_finding(f, FIND_OK, "Ready for USB loaders", "");
+        set_finding(f, 3, FIND_OK, "Ready for USB loaders", "");
+}
+
+
+void share_ios(void) {
+    int i;
+    share_put(s_scan_done ? s_total_ios : 0, 8);
+    share_put(s_scan_done ? s_stub_count : 0, 8);
+    share_put(s_scan_done ? s_cios_count : 0, 4);
+    for (i = 0; s_scan_done && i < s_cios_count; i++) {
+        share_put(s_cios[i].slot, 8);
+        share_put(s_cios[i].revision, 16);
+    }
 }

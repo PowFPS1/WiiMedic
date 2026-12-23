@@ -12,6 +12,7 @@
 
 #include "findings.h"
 #include "nand_health.h"
+#include "share.h"
 #include "ui_common.h"
 
 // Wii NAND layout: 512MB flash, 32768 clusters at 16KB each, 6143 inodes max.
@@ -362,15 +363,26 @@ void get_nand_finding(Finding *f) {
     u32 inodes   = s_used_inodes + s_free_inodes;
 
     if (s_health_score < 0)
-        set_finding(f, FIND_WARN, "Couldn't read the Wii's memory", "Open this to see what went wrong.");
+        set_finding(f, 1, FIND_WARN, "Couldn't read the Wii's memory", "Open this to see what went wrong.");
     else if (s_bad_blocks > BAD_BLOCKS_WARN)
-        set_finding(f, FIND_BAD, "The Wii's memory is wearing out", "It has a lot of bad blocks. Make a NAND backup soon.");
+        set_finding(f, 2, FIND_BAD, "The Wii's memory is wearing out", "It has a lot of bad blocks. Make a NAND backup soon.");
     else if (s_used_blocks * 100.0f > clusters * 85.0f)
-        set_finding(f, FIND_WARN, "The Wii's memory is almost full", "Delete channels or saves you don't need.");
+        set_finding(f, 3, FIND_WARN, "The Wii's memory is almost full", "Delete channels or saves you don't need.");
     else if (s_used_inodes * 100.0f > inodes * 85.0f)
-        set_finding(f, FIND_WARN, "Too many files in the Wii's memory", "Delete channels you don't need to free some up.");
+        set_finding(f, 4, FIND_WARN, "Too many files in the Wii's memory", "Delete channels you don't need to free some up.");
     else if (s_import_count > 0)
-        set_finding(f, FIND_WARN, "An install didn't finish", "Try installing the last channel or WAD again.");
+        set_finding(f, 5, FIND_WARN, "An install didn't finish", "Try installing the last channel or WAD again.");
     else
-        set_finding(f, FIND_OK, "Wii memory is healthy", "");
+        set_finding(f, 6, FIND_OK, "Wii memory is healthy", "");
+}
+
+
+void share_nand(void) {
+    u32 clusters = s_used_blocks + s_free_blocks;
+    u32 inodes   = s_used_inodes + s_free_inodes;
+    share_put(s_health_score < 0 ? 127 : s_health_score, 7);
+    share_put(clusters ? s_used_blocks * 100 / clusters : 127, 7);
+    share_put(inodes ? s_used_inodes * 100 / inodes : 127, 7);
+    share_put(s_stats_valid ? s_bad_blocks : 4095, 12);
+    share_put(s_import_count > 0 ? s_import_count : 0, 4);  // -1 = no access
 }

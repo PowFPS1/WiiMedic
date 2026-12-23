@@ -138,6 +138,7 @@ const CHECKS = [
     1: [WARN, "Couldn't read the IOS list", "Open this to see what went wrong."],
     2: [WARN, "No cIOS installed", "USB loaders need one. Install d2x cIOS to use them.", "USB loaders need one. Use the d2x installer for vWii."],
     3: [OK, "Ready for USB loaders"],
+    4: [WARN, "Your cIOS is old", "Newer USB loaders need a newer d2x cIOS.", "Newer USB loaders need the d2x cIOS for vWii."],
   }, {
     1: [BAD, "Your SD card failed the test", "It may be full, locked or dying. Back it up."],
     2: [BAD, "Your USB drive failed the test", "It may be full, locked or dying. Back it up."],
@@ -173,7 +174,7 @@ const HERE_STICK = "Try it in WiiMedic's Controllers screen to be sure.";
 const REGIONS = { 0: "Japan", 1: "Americas", 2: "Europe", 4: "South Korea", 5: "China" };
 const MENUS = {
   32: "1.0", 64: "1.0", 96: "2.0", 128: "2.0", 160: "2.1", 192: "2.2", 224: "3.0", 256: "3.1", 288: "3.2",
-  320: "3.3", 352: "3.3", 384: "3.4", 416: "4.0", 448: "4.1", 480: "4.2", 512: "4.3", 608: "4.3",
+  320: "3.3", 352: "3.3", 384: "3.4", 416: "4.0", 448: "4.1", 480: "4.2", 512: "4.3", 544: "4.3", 608: "4.3", 4608: "4.3",
 };
 
 
@@ -191,7 +192,8 @@ function read(code) {
   };
 
   try {
-    if (take(4) !== 1) return "new";
+    const format = take(4);
+    if (format !== 1 && format !== 2) return "new";
     const r = { version: [take(5), take(5), take(5)].join("."), codes: [] };
     const beta = take(5);
     if (beta) r.version += " beta\u00a0" + beta;
@@ -200,7 +202,7 @@ function read(code) {
     r.codes.push(take(4));
     r.wiiu = !!take(1);
     r.region = take(3);
-    r.menu = take(10);
+    r.menu = take(format === 1 ? 10 : 13);
     r.priiloader = take(2);
     r.bootmii = take(1);
     r.boot2 = take(2);
@@ -215,7 +217,19 @@ function read(code) {
     r.codes.push(take(4));
     r.ios = take(8);
     r.stubs = take(8);
-    r.cios = Array.from({ length: take(4) }, () => ({ slot: take(8), revision: take(16) }));
+    r.cios = Array.from({ length: take(4) }, () => {
+      const c = { slot: take(8) };
+      if (format > 1) c.kind = ["unknown", "old", "d2x", "other"][take(2)];
+      if (c.kind === "d2x" || c.kind === "other") {
+        c.version = take(6);
+        c.beta = take(7);
+        c.alt = take(1);
+        c.base = take(8);
+      } else {
+        c.revision = take(16);
+      }
+      return c;
+    });
 
     r.codes.push(take(4));
     const drive = () => {
@@ -254,7 +268,17 @@ function menuVersion(v) {
   if (!v) return "";
   if (v === 390) return "3.5K";
   const name = MENUS[v - v % 32];
-  return name ? name + ({ 0: "J", 1: "U", 2: "E", 6: "K" }[v % 32] || "") : "version " + v;
+  if (!name) return "version " + v;
+  return name + ({ 0: "J", 1: "U", 2: "E", 6: "K" }[v % 32] || "") + (v > 4608 ? " (Wii mini)" : "");
+}
+
+function ciosName(c) {
+  if (c.kind === "old") return "old, doesn't say which one";
+  if (c.kind === "unknown") return "couldn't tell which one";
+  if (!c.kind) return `revision ${c.revision}`;  // from beta 2
+  const stage = c.beta === 127 ? " final" : c.beta ? " beta" + c.beta : "";
+  return `${c.kind === "d2x" ? "d2x" : "not d2x,"} v${c.version}${stage}${c.alt ? "-alt" : ""}` +
+    (c.base && c.base !== c.slot ? `, base ${c.base}` : "");
 }
 
 function findings(r) {
@@ -284,7 +308,7 @@ function details(r) {
     r.badBlocks !== 4095 && plural(r.badBlocks, "bad block", "bad blocks"),
     r.leftovers && plural(r.leftovers, "unfinished install", "unfinished installs"));
   add("IOS", r.ios ? `${r.ios} installed, ${plural(r.stubs, "stub", "stubs")}` : "Couldn't be read");
-  add("cIOS", ...(r.cios.length ? r.cios.map(c => `Slot ${c.slot}, revision ${c.revision}`) : r.ios ? ["None"] : []));
+  add("cIOS", ...(r.cios.length ? r.cios.map(c => `Slot ${c.slot}: ${ciosName(c)}`) : r.ios ? ["None"] : []));
   add("SD card", drive(r.sd));
   add("USB drive", drive(r.usb));
   add("Controllers", r.remotes && plural(r.remotes, "Wii Remote", "Wii Remotes"),

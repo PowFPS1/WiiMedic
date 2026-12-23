@@ -145,6 +145,10 @@ const CHECKS = [
     7: [OK, "SD card works well"],
     8: [OK, "USB drive works well"],
     9: [NOTE, "No SD card or USB drive"],
+    10: [WARN, "Your SD card isn't FAT32", "Most homebrew needs FAT32. Back it up, then reformat it."],
+    11: [WARN, "Your USB drive isn't FAT32", "Most homebrew needs FAT32. Back it up, then reformat it."],
+    12: [WARN, "Couldn't open your SD card", "Open this to see what went wrong."],
+    13: [WARN, "Couldn't open your USB drive", "Open this to see what went wrong."],
   }, {
     1: [WARN, "A stick may be drifting", "Open this and let go of the stick to check."],
     2: [WARN, "Wii Remote # has a low battery", "Change the batteries soon."],
@@ -213,7 +217,7 @@ function read(code) {
     r.codes.push(take(4));
     const drive = () => {
       const state = take(2);
-      return state === 1 ? { write: take(12) * 10, read: take(12) * 10 } : state === 2 ? "failed" : null;
+      return state === 1 ? { write: take(12) * 10, read: take(12) * 10 } : ["", "", "failed", "unusable"][state] || null;
     };
     r.sd = drive();
     r.usb = drive();
@@ -265,7 +269,7 @@ function findings(r) {
 function details(r) {
   const rows = [];
   const add = (name, ...lines) => { lines = lines.filter(Boolean); if (lines.length) rows.push([name, lines]); };
-  const drive = d => !d ? "Not plugged in" : d === "failed" ? "Failed the test" : `Reads ${speed(d.read)}, writes ${speed(d.write)}`;
+  const drive = d => !d ? "Not plugged in" : d === "failed" ? "Failed the test" : d === "unusable" ? "Plugged in, but it can't be used" : `Reads ${speed(d.read)}, writes ${speed(d.write)}`;
 
   add("Console", r.wiiu ? "Wii U in Wii mode (vWii)" : "Wii", REGIONS[r.region]);
   add("Wii Menu", menuVersion(r.menu));

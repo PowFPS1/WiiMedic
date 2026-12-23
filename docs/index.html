@@ -41,6 +41,8 @@ main, footer { max-width: 640px; margin: 0 auto; padding: 0 20px; }
 h1 { font-size: 32px; line-height: 1.15; font-weight: 800; padding-top: 26px; text-wrap: balance; }
 h2 { font-size: 21px; line-height: 1.2; font-weight: 800; }
 .when { color: var(--soft); padding-top: 6px; text-wrap: balance; }
+.newer { padding-top: 4px; }
+.newer a { color: var(--green); font-weight: 800; }
 
 .beat { display: block; width: 100%; height: 44px; margin: 12px 0 14px; overflow: visible; animation: draw 1.1s ease-out; }
 .beat path { fill: none; stroke: var(--lit); stroke-width: 4; stroke-linecap: round; stroke-linejoin: round; }
@@ -90,6 +92,7 @@ footer a { color: var(--green); font-weight: 800; }
   <div id="results" hidden>
     <h1 id="title"></h1>
     <p class="when" id="when"></p>
+    <p class="newer" id="newer" hidden><a id="newerlink" href="https://github.com/PowFPS1/WiiMedic/releases"></a></p>
     <svg class="beat" viewBox="0 0 600 44" preserveAspectRatio="none" aria-hidden="true">
       <path vector-effect="non-scaling-stroke" d="M2 26H214l12-8 12 8h20l11-20 15 33 11-13h42l12-7 12 7H598"/>
     </svg>
@@ -298,6 +301,22 @@ function headline(problems, wiiu) {
 }
 
 
+// a version as one number, so they can be compared. betas come before the finished one
+function versionNumber(text) {
+  const v = /^v?(\d+)\.(\d+)(?:\.(\d+))?(?:[-\s]beta\s?(\d+))?$/.exec(text);
+  return v ? ((+v[1] * 1000 + +v[2]) * 1000 + +(v[3] || 0)) * 1000 + +(v[4] || 999) : 0;
+}
+
+// the newest one out, if it's newer than theirs. only people on a beta hear about betas
+function newerThan(version, releases) {
+  const beta = version.includes("beta");
+  const tags = releases.filter(r => !r.draft && (beta || !r.prerelease)).map(r => r.tag_name);
+  const best = tags.reduce((a, b) => versionNumber(b) > versionNumber(a) ? b : a, "");
+  const mine = versionNumber(version);
+  return mine && versionNumber(best) > mine ? best.replace(/^v/, "").replace(/-beta/, " beta\u00a0") : "";
+}
+
+
 // ---------------------------------------------------------------- the page
 
 const $ = id => document.getElementById(id);
@@ -321,7 +340,21 @@ function mark(level) {
   return svg;
 }
 
-let shown = null;
+let shown = null, releases = null;
+
+// only gets the list of versions from GitHub. nothing from the results is sent
+async function checkVersion(version) {
+  $("newer").hidden = true;
+  try {
+    releases ||= fetch("https://api.github.com/repos/PowFPS1/WiiMedic/releases?per_page=20").then(r => r.ok ? r.json() : []);
+    const newer = newerThan(version, await releases);
+    if (!newer || shown.version !== version) return;
+    $("newerlink").textContent = `WiiMedic ${newer} is out now`;
+    $("newer").hidden = false;
+  } catch {
+    // no connection to GitHub, so there's nothing to say
+  }
+}
 
 function show() {
   const code = location.hash.slice(1);
@@ -367,6 +400,7 @@ function show() {
   }));
 
   shown = {
+    version: r.version,
     title: "WiiMedic results: " + title,
     text: [
       "WiiMedic results: " + title, "",
@@ -374,6 +408,7 @@ function show() {
       ...rows.map(([name, lines]) => name + ": " + lines.join(", ")), "", location.href,
     ].join("\n"),
   };
+  checkVersion(r.version);
 }
 
 function say(button, text) {

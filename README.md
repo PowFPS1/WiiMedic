@@ -92,6 +92,11 @@ Built with [devkitPro](https://devkitpro.org/) and [libogc](https://github.com/d
 
 ## Changelog
 
+### v1.4.1
+- Opens in the newest versions of Dolphin again
+- Knows when it's on a Wii U, and gives the right advice there for Priiloader, cIOS and internet
+- New icon
+
 ### v1.4.0
 - Fixed NAND used and free space being swapped, which made healthy Wiis score badly. If an older version gave you a low score, run it again
 - NAND check now shows the real number of bad blocks

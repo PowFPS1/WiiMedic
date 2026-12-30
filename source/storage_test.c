@@ -18,6 +18,7 @@
 #include <time.h>
 
 #include "storage_test.h"
+#include "system_info.h"
 #include "ui_common.h"
 
 #define TEST_SIZE       (1024 * 1024)  // 1MB - big enough to get a real measurement
@@ -256,13 +257,14 @@ void run_storage_test(void) {
         rpos = report_result(rpos, "USB Drive", run_benchmark("USB Drive", "usb:"));
     } else {
         ui_printf("   " UI_WHITE "No USB drive detected (that's fine if you don't have one)\n" UI_RESET);
-        ui_draw_info("USB must go in the port closest to the edge of the Wii");
+        if (!is_wii_u()) ui_draw_info("USB must go in the port closest to the edge of the Wii");
         rpos += snprintf(s_report + rpos, sizeof(s_report) - rpos,
                          "USB: Not present\n");
     }
 
     ui_draw_section("Tips");
-    ui_draw_info("Use the bottom USB port (closest to console edge)");
+    if (is_wii_u()) ui_draw_info("Hard drives need their own power or a Y cable on a Wii U");
+    else            ui_draw_info("Use the bottom USB port (closest to console edge)");
     ui_draw_info("USB 3.0 drives work but only run at 2.0 speeds");
     ui_draw_info("Class 10 / UHS-I SD cards are noticeably faster");
     ui_draw_info("Format USB as FAT32 with 32KB clusters for best results");

@@ -10,6 +10,7 @@
 #include <string.h>
 
 #include "ios_check.h"
+#include "system_info.h"
 #include "ui_common.h"
 
 #define MAX_REPORT 8192
@@ -243,7 +244,8 @@ void run_ios_check(void) {
         ui_draw_ok("cIOS detected - USB loaders should work");
     } else {
         ui_draw_warn("No cIOS found - USB loaders won't work without one");
-        ui_draw_info("Install d2x cIOS via d2x cIOS Installer (slots 248-251)");
+        ui_draw_info(is_wii_u() ? "Use the d2x cIOS Installer for vWii, not the normal one"
+                                : "Install d2x cIOS via d2x cIOS Installer (slots 248-251)");
     }
 
     ui_printf("\n");

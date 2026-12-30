@@ -58,7 +58,7 @@ OFILES		:=	$(CFILES:$(SOURCES)/%.c=$(BUILD)/%.o) \
 				$(sFILES:$(SOURCES)/%.s=$(BUILD)/%.o) \
 				$(SFILES:$(SOURCES)/%.S=$(BUILD)/%.o)
 
-VERSION		:=	1.4.0
+VERSION		:=	1.4.1
 DIST_DIR	:=	$(CURDIR)/dist
 
 .PHONY: all clean dist install
@@ -71,6 +71,8 @@ $(BUILD):
 $(TARGET).dol: $(TARGET).elf
 	@echo creating $(notdir $@)
 	@elf2dol "$<" "$@"
+# newer Dolphin versions refuse to open a .dol that doesn't end on a multiple of 32 bytes
+	@truncate -s %32 "$@"
 
 $(TARGET).elf: $(OFILES)
 	@echo linking $(notdir $@)

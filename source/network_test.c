@@ -20,6 +20,7 @@
 #include <string.h>
 
 #include "network_test.h"
+#include "system_info.h"
 #include "ui_common.h"
 
 #define MAX_SCAN_APS  32
@@ -437,11 +438,13 @@ void run_network_test(void) {
                 break;
             case -6:
                 ui_draw_warn("No wireless network configured");
-                ui_draw_info("Set up WiFi in Wii System Settings first");
+                ui_draw_info(is_wii_u() ? "Set up internet in the Wii U's own settings first"
+                                        : "Set up WiFi in Wii System Settings first");
                 break;
             case -24:
                 ui_draw_warn("Not connected (error -24)");
-                ui_draw_info("Go to Wii Settings -> Internet -> Connection Settings");
+                ui_draw_info(is_wii_u() ? "Set up internet in the Wii U's own settings"
+                                        : "Go to Wii Settings -> Internet -> Connection Settings");
                 break;
             case -116:
                 ui_draw_warn("Connection timed out (error -116)");
@@ -586,7 +589,8 @@ void run_network_test(void) {
             ui_draw_warn(msg);
 
             if (ret2 == -24)
-                ui_draw_info("Configure WiFi in Wii Settings -> Internet first");
+                ui_draw_info(is_wii_u() ? "Set up internet in the Wii U's own settings first"
+                                        : "Configure WiFi in Wii Settings -> Internet first");
             else if (ret2 == -116)
                 ui_draw_info("Error -116 = timeout. Router may be rejecting connection.");
 
@@ -605,7 +609,8 @@ void run_network_test(void) {
                          last_err);
         if (last_err == -24)
             rpos += snprintf(s_report + rpos, sizeof(s_report) - rpos,
-                             "  (error -24 = no connection configured in Wii Settings)\n");
+                             "  (error -24 = no connection configured in %s)\n",
+                             is_wii_u() ? "the Wii U's settings" : "Wii Settings");
         else if (last_err == -116)
             rpos += snprintf(s_report + rpos, sizeof(s_report) - rpos,
                              "  (error -116 = connection timed out)\n");
@@ -614,7 +619,8 @@ void run_network_test(void) {
     // the driver can start fine even when the module itself is dead, so only
     // call it working if it actually did something
     bool module_ok = s_wifi_ok || s_wdinfo_valid || s_ap_count > 0;
-    if (s_wd_ok && !module_ok) {
+    // a Wii U has a different WiFi card, so this wouldn't mean it's broken there
+    if (s_wd_ok && !module_ok && !is_wii_u()) {
         ui_draw_section("WiFi Module");
         ui_draw_err("The WiFi module isn't responding properly");
         ui_draw_info("It gave no valid card info and found no networks.");
@@ -635,7 +641,8 @@ void run_network_test(void) {
         char *p = strstr(s_report, "Searching...   ");
         if (p) {
             char tmp[16];
-            snprintf(tmp, sizeof(tmp), "%-14s", !s_wd_ok ? "Failed" : module_ok ? "Working" : "Not responding");
+            snprintf(tmp, sizeof(tmp), "%-14s", module_ok ? "Working" : is_wii_u() ? "Not checked" :
+                     !s_wd_ok ? "Failed" : "Not responding");
             memcpy(p, tmp, 14);
 
             p = strstr(p + 14, "Searching...   ");
